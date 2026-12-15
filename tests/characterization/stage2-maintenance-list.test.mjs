@@ -109,3 +109,26 @@ test('PostgreSQL aplica cliente antes de calcular el total y paginar', () => {
   assert.ok(page.indexOf('payload.cliente || payload.client') < page.indexOf('const where ='));
   assert.match(page, /NULLIF\(BTRIM\("Activo"\),''\)/);
 });
+
+
+test('la consulta real de mantenimiento vincula todos los parámetros SQL y usa el mismo WHERE para total y página', async () => {
+  const sql = source('backend/src/infra/postgres.repository.queries.js');
+  const stub = [
+    'export const calls = [];',
+    'const query = async (sql, params) => { calls.push({ sql, params }); return { rows: sql.startsWith("SELECT COUNT") ? [{ total: 127 }] : [] }; };',
+    'const definition = () => ({ columns: ["Activo","Estado","Fecha","Cliente"], id: "MantenimientoID" });',
+    'const qi = value => JSON.stringify(value);',
+    'const selectList = () => \'"__payload"\';',
+    'const publicRow = row => row;',
+  ].join('\n');
+  const isolated = sql.replace(/^import .*;$/gm, '');
+  const module = await import('data:text/javascript;base64,' + Buffer.from(stub + '\n' + isolated).toString('base64'));
+  const result = await module.queryPage('Mantenimiento', { activo: true, status: 'FINALIZADO', cliente: 'Beta', dateFrom: '2026-01-01', dateTo: '2026-12-31', search: 'cámara', page: 2, pageSize: 40 }, { excludeInactive: true, statusNormalized: true });
+  assert.equal(result.total, 127);
+  const [count, items] = module.calls;
+  assert.deepEqual(count.params, ['true', 'FINALIZADA', 'Beta', '2026-01-01', '2026-12-31', 'cámara']);
+  assert.deepEqual(items.params, [...count.params, 40, 40]);
+  assert.deepEqual([...count.sql.matchAll(/\$(\d+)/g)].map(m => Number(m[1])), [1,2,3,4,5,6]);
+  assert.deepEqual([...items.sql.matchAll(/\$(\d+)/g)].map(m => Number(m[1])), [1,2,3,4,5,6,7,8]);
+  assert.equal(count.sql.split(' WHERE ')[1], items.sql.split(' WHERE ')[1].split(' ORDER BY ')[0]);
+});
