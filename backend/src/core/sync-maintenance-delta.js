@@ -9,6 +9,7 @@ function active(row = {}) {
 function normalizeStatus(value) {
   const text = clean(value).toUpperCase();
   if (text === 'FINALIZADA') return 'FINALIZADO';
+  if (text === 'PENDIENTES') return 'PENDIENTE';
   return text;
 }
 
@@ -24,7 +25,7 @@ export function materializeMaintenanceDeltaFromRows({
   // Counts and changed authoritative rows are resolved in the same pass. This
   // avoids filter + map + Map copies of the complete maintenance collection.
   for (const maintenance of maintenances) {
-    if (!active(maintenance)) continue;
+    if ((clean(maintenance.Activo).toLowerCase() || 'true') !== 'true') continue;
     const entityId = clean(maintenance.MantenimientoID);
     const status = normalizeStatus(maintenance.Estado);
     if (status === 'PENDIENTE') counts.pending += 1;

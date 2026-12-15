@@ -118,7 +118,7 @@ test('la aplicación activa CSP, validación, rate limit y errores sin filtrar d
   assert.doesNotMatch(workflow, /git push origin/);
   assert.match(workflow, /Audit production dependencies/);
   assert.match(workflow, /Collect final metrics and validation/);
-  assert.match(packageJson, /"react-router-dom": "6\.30\.6"/);
+  assert.equal(JSON.parse(packageJson).dependencies["react-router-dom"], "7.18.7");
   assert.match(packageJson, /"audit:security"/);
   assert.match(packageJson, /"report:final"/);
   assert.match(backendPackage, /"nodemailer": "10\.2\.1"/);
@@ -139,4 +139,57 @@ test('el backend fija body-parser corregido contra caída por solicitudes compri
   assert.match(parser.integrity, /^sha512-[A-Za-z0-9+/]+={0,2}$/);
   assert.equal(express.dependencies['body-parser'], '~1.20.5');
   assert.equal(major, 1, 'Express 4 debe continuar usando la línea 1.x compatible');
+});
+
+
+test('React Router y unzipper conservan versiones corregidas y lockfiles coherentes', () => {
+  const frontend = JSON.parse(source('package.json'));
+  const lock = JSON.parse(source('package-lock.json')).packages;
+  const backend = JSON.parse(source('backend/package.json'));
+  const backendLock = JSON.parse(source('backend/package-lock.json')).packages;
+
+  // GHSA-x8j4-g9rr-8j87: no volver a la línea vulnerable 6.x.
+  assert.equal(frontend.dependencies['react-router-dom'], '7.18.7');
+  assert.equal(lock[''].dependencies['react-router-dom'], '7.18.7');
+  assert.equal(lock['node_modules/react-router-dom'].version, '7.18.7');
+  assert.equal(lock['node_modules/react-router-dom'].dependencies['react-router'], '7.18.7');
+  assert.equal(lock['node_modules/react-router'].version, '7.18.7');
+  assert.equal(lock['node_modules/@remix-run/router'], undefined);
+  for (const name of ['react-router', 'react-router-dom']) {
+    assert.match(lock['node_modules/' + name].integrity, /^sha512-/);
+  }
+
+  // GHSA-2756-j7rr-9464: el override queda limitado al ExcelJS existente.
+  assert.equal(backend.devDependencies.exceljs, '4.4.0');
+  assert.equal(backend.overrides.exceljs.unzipper, '0.12.5');
+  assert.equal(backendLock['node_modules/exceljs'].version, '4.4.0');
+  const unzipper = Object.entries(backendLock).filter(([key]) => key.endsWith('/node_modules/unzipper') || key === 'node_modules/unzipper');
+  assert.ok(unzipper.length > 0);
+  for (const [, pkg] of unzipper) {
+    assert.equal(pkg.version, '0.12.5');
+    assert.equal(pkg.dev, true);
+    assert.match(pkg.integrity, /^sha512-/);
+  }
+});
+
+test('React Router actualizado reconoce las rutas reales de mantenimiento y conserva filtros al regresar', async () => {
+  const { createMemoryRouter } = await import('react-router-dom');
+  const app = source('src/app/App.jsx');
+  const paths = ['mantenimientos', 'mantenimientos/nuevo', 'mantenimientos/:maintenanceId', 'mantenimientos/:maintenanceId/editar', 'mantenimientos/:maintenanceId/dispositivos/:deviceId'];
+  for (const route of paths) assert.ok(app.includes('path="' + route + '"'));
+  const list = '/mantenimientos?estado=FINALIZADO&cliente=Beta';
+  const router = createMemoryRouter([{ path: '/', children: paths.map((route) => ({ id: route, path: route })) }], { initialEntries: [list] });
+  try {
+    assert.equal(router.state.matches.at(-1).route.id, 'mantenimientos');
+    await router.navigate('/mantenimientos/M-127');
+    assert.equal(router.state.matches.at(-1).params.maintenanceId, 'M-127');
+    await router.navigate(-1);
+    assert.equal(router.state.location.pathname + router.state.location.search, list);
+    await router.navigate('/mantenimientos/nuevo');
+    assert.equal(router.state.matches.at(-1).route.id, 'mantenimientos/nuevo');
+    await router.navigate('/mantenimientos/M-127/dispositivos/D-1');
+    assert.equal(router.state.matches.at(-1).params.deviceId, 'D-1');
+  } finally {
+    router.dispose();
+  }
 });

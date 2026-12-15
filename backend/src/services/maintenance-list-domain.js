@@ -26,7 +26,9 @@ function maintenanceDateKey(value) {
 function matchesActiveFilter(row, payload) {
   if (row?.Activo === false) return false;
   if (payload?.activo === undefined) return true;
-  return String(row?.Activo).toLowerCase() === String(payload.activo).toLowerCase();
+  const requested = String(payload.activo).toLowerCase();
+  const actual = String(row?.Activo ?? '').trim().toLowerCase();
+  return (requested === 'true' ? actual || 'true' : actual) === requested;
 }
 
 function matchesMaintenanceFilters(row, payload) {
@@ -57,6 +59,7 @@ function matchesMaintenanceFilters(row, payload) {
 
   return [
     pickValue(row, ['TituloMantenimiento']),
+    pickValue(row, ['TipoMantenimiento']),
     pickValue(row, ['Cliente', 'ClienteRef']),
     pickValue(row, ['Responsables', 'Responsable']),
     pickValue(row, ['DescripcionGeneral']),

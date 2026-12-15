@@ -16,16 +16,36 @@ export async function queryPage(table, payload = {}, { searchFields = [], allowe
   if (excludeInactiveState && meta.columns.includes('Estado')) clauses.push(`UPPER(COALESCE("Estado",'ACTIVO')) <> 'INACTIVO'`);
   const eq = [['clienteId','ClienteID'],['ubicacionId','UbicacionID'],['ubicacionEquipoId','UbicacionEquipoID'],['categoriaId','CategoriaID'],['tipoDispositivoId','TipoDispositivoID'],['fabricanteId','FabricanteID'],['modeloId','ModeloID']];
   for (const [key,col] of eq) if (payload[key] && meta.columns.includes(col)) { params.push(String(payload[key])); clauses.push(`${qi(col)}=$${params.length}`); }
-  if (payload.activo !== undefined && meta.columns.includes('Activo')) { params.push(String(payload.activo).toLowerCase()); clauses.push(`LOWER(COALESCE("Activo",''))=$${params.length}`); }
+  if (payload.activo !== undefined && meta.columns.includes('Activo')) {
+    params.push(String(payload.activo).toLowerCase());
+    // A missing historical maintenance flag is not an explicit deactivation.
+    const activeSql = table === 'Mantenimiento' && excludeInactive && String(payload.activo).toLowerCase() === 'true'
+      ? `LOWER(COALESCE(NULLIF(BTRIM("Activo"),''),'true'))`
+      : `LOWER(COALESCE("Activo",''))`;
+    clauses.push(`${activeSql}=$${params.length}`);
+  }
   if ((payload.estado || payload.status) && meta.columns.includes('Estado')) {
     const requested = String(payload.estado || payload.status).toUpperCase();
     params.push(requested.includes('FINAL')?'FINALIZADA':requested.includes('PEND')?'PENDIENTE':requested.includes('ANUL')?'ANULADA':requested);
-    clauses.push(`${statusNormalized ? normalizeStatusSql('"Estado"') : 'UPPER(COALESCE("Estado",\'\'))'}=$${params.length}`);
+    // Match the maintenance list's documented historical aliases exactly.
+    const statusSql = table === 'Mantenimiento' && statusNormalized
+      ? `CASE UPPER(BTRIM(COALESCE("Estado",''))) WHEN 'FINALIZADO' THEN 'FINALIZADA' WHEN 'PENDIENTES' THEN 'PENDIENTE' ELSE UPPER(BTRIM(COALESCE("Estado",''))) END`
+      : statusNormalized ? normalizeStatusSql('"Estado"') : 'UPPER(COALESCE("Estado",\'\'))';
+    clauses.push(`${statusSql}=$${params.length}`);
+  }
+  // Filter by the historical display name before COUNT, LIMIT and OFFSET.
+  if (table === 'Mantenimiento' && (payload.cliente || payload.client)) {
+    params.push(String(payload.cliente || payload.client).trim());
+    clauses.push(`BTRIM(COALESCE(NULLIF("__payload"->>'Cliente',''),"__payload"->>'ClienteRef',''))=$${params.length}`);
   }
   if (payload.dateFrom && meta.columns.includes('Fecha')) { params.push(String(payload.dateFrom)); clauses.push(`LEFT(COALESCE("Fecha",''),10) >= $${params.length}`); }
   if (payload.dateTo && meta.columns.includes('Fecha')) { params.push(String(payload.dateTo)); clauses.push(`LEFT(COALESCE("Fecha",''),10) <= $${params.length}`); }
   const search = String(payload.search || payload.q || '').trim();
-  if (search && searchFields.length) {
+  if (search && table === 'Mantenimiento') {
+    params.push(search.toLowerCase());
+    // Search the same historical fields as the local list, as literal text.
+    clauses.push(`STRPOS(LOWER(CONCAT_WS(' ', COALESCE("__payload"->>'TituloMantenimiento',''), COALESCE("__payload"->>'TipoMantenimiento',''), BTRIM(COALESCE(NULLIF("__payload"->>'Cliente',''),"__payload"->>'ClienteRef','')), COALESCE(NULLIF("__payload"->>'Responsables',''),"__payload"->>'Responsable',''), COALESCE("__payload"->>'DescripcionGeneral',''), COALESCE("__payload"->>'Ubicacion',''))), $${params.length}) > 0`);
+  } else if (search && searchFields.length) {
     const valid = searchFields.filter((field) => meta.columns.includes(field));
     if (valid.length) { params.push(`%${search}%`); clauses.push(`(${valid.map((field) => `COALESCE(${qi(field)},'') ILIKE $${params.length}`).join(' OR ')})`); }
   }

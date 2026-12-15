@@ -46,6 +46,9 @@
     "exceljs": "4.4.0"
   },
   "overrides": {
-    "proxy-addr": "2.0.8"
+    "proxy-addr": "2.0.8",
+    "exceljs": {
+      "unzipper": "0.12.5"
+    }
   }
 }
