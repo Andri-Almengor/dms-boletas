@@ -1,0 +1,32 @@
+name: Prepare security dependency locks
+on:
+  push:
+    branches: [fix/complete-maintenance-history]
+    paths: ['.github/workflows/prepare-maintenance-security-locks.yml']
+permissions:
+  contents: read
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.node-version'
+      - name: Generate exact dependency locks from npm
+        run: |
+          npm pkg set dependencies.react-router-dom=7.18.7
+          npm install --package-lock-only --ignore-scripts
+          npm --prefix backend pkg set overrides.exceljs.unzipper=0.12.5
+          npm --prefix backend install --package-lock-only --ignore-scripts
+      - name: Upload generated manifests and lockfiles
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-dependency-locks
+          path: |
+            package.json
+            package-lock.json
+            backend/package.json
+            backend/package-lock.json
+          if-no-files-found: error
