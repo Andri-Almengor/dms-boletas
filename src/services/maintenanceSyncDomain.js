@@ -39,7 +39,7 @@ export function maintenanceMatchesSyncQuery(row = {}, request = {}) {
   const requestedStatus = normalizeMaintenanceSyncStatus(request.status || request.estado);
   if (requestedStatus && normalizeMaintenanceSyncStatus(row.Estado) !== requestedStatus) return false;
   const activeFilter = request.activo;
-  if (activeFilter !== undefined && String(row.Activo ?? true).toLowerCase() !== String(activeFilter).toLowerCase()) return false;
+  if (activeFilter !== undefined && (clean(row.Activo).toLowerCase() || 'true') !== String(activeFilter).toLowerCase()) return false;
 
   const rowDate = dateKey(row);
   if (request.dateFrom && (!rowDate || rowDate < String(request.dateFrom))) return false;
@@ -52,12 +52,11 @@ export function maintenanceMatchesSyncQuery(row = {}, request = {}) {
   if (query) {
     const searchable = [
       row.TituloMantenimiento,
-      row.Cliente,
-      row.ClienteRef,
-      row.Ubicacion,
-      row.Responsables,
-      row.Responsable,
+      row.TipoMantenimiento,
+      clean(row.Cliente || row.ClienteRef),
+      row.Responsables || row.Responsable,
       row.DescripcionGeneral,
+      row.Ubicacion,
     ].join(' ').toLowerCase();
     if (!searchable.includes(query)) return false;
   }

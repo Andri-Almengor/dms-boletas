@@ -81,3 +81,17 @@ test('maintenance delta traverses maintenance and device snapshots only once', (
   assert.equal(result.upserts[0].DispositivosRegistrados, 1);
   assert.deepEqual(result.counts, { pending: 1, finished: 1 });
 });
+
+
+test('maintenance sync counts historical missing flags and trimmed status, not inactive rows', () => {
+  const result = materializeMaintenanceDeltaFromRows({
+    events: [event('historical'), event('inactive')],
+    maintenances: [
+      { MantenimientoID: 'historical', Estado: ' FINALIZADA ', Activo: '' },
+      { MantenimientoID: 'inactive', Estado: 'FINALIZADO', Activo: false },
+    ],
+  });
+  assert.deepEqual(result.counts, { pending: 0, finished: 1 });
+  assert.equal(result.upserts[0].Estado, 'FINALIZADO');
+  assert.deepEqual(result.removed, ['inactive']);
+});

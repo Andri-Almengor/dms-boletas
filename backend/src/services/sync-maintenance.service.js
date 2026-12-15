@@ -3,16 +3,16 @@ export { materializeMaintenanceDeltaFromRows } from '../core/sync-maintenance-de
 
 function clean(value) { return String(value ?? '').trim(); }
 function payload(row) { return row?.__payload && typeof row.__payload === 'object' ? { ...row.__payload } : null; }
-function normalizeStatus(value) { const text=clean(value).toUpperCase(); return text === 'FINALIZADA' ? 'FINALIZADO' : text; }
+function normalizeStatus(value) { const text=clean(value).toUpperCase(); return text === 'FINALIZADA' ? 'FINALIZADO' : text === 'PENDIENTES' ? 'PENDIENTE' : text; }
 
 export async function materializeMaintenanceDelta(_ctx = {}, events = []) {
   const changedIds = [...new Set((events || []).map((event) => clean(event?.EntityID)).filter(Boolean))];
   const countsResult = await query(
     `SELECT
-       COUNT(*) FILTER (WHERE UPPER(COALESCE("Estado",''))='PENDIENTE')::bigint AS pending,
-       COUNT(*) FILTER (WHERE UPPER(COALESCE("Estado",'')) IN ('FINALIZADO','FINALIZADA'))::bigint AS finished
+       COUNT(*) FILTER (WHERE UPPER(BTRIM(COALESCE("Estado",''))) IN ('PENDIENTE','PENDIENTES'))::bigint AS pending,
+       COUNT(*) FILTER (WHERE UPPER(BTRIM(COALESCE("Estado",''))) IN ('FINALIZADO','FINALIZADA'))::bigint AS finished
      FROM "Mantenimiento"
-     WHERE "__valid"=TRUE AND LOWER(COALESCE("Activo",'true')) <> 'false'`,
+     WHERE "__valid"=TRUE AND LOWER(COALESCE(NULLIF(BTRIM("Activo"),''),'true')) = 'true'`,
     [], { label: 'sync.maintenance.counts' },
   );
 
@@ -22,7 +22,7 @@ export async function materializeMaintenanceDelta(_ctx = {}, events = []) {
     const [maintenances, devices] = await Promise.all([
       query(
         `SELECT "MantenimientoID","Estado","__payload" FROM "Mantenimiento"
-         WHERE "__valid"=TRUE AND LOWER(COALESCE("Activo",'true')) <> 'false' AND "MantenimientoID"=ANY($1::text[])`,
+         WHERE "__valid"=TRUE AND LOWER(COALESCE(NULLIF(BTRIM("Activo"),''),'true')) = 'true' AND "MantenimientoID"=ANY($1::text[])`,
         [changedIds], { label: 'sync.maintenance.changed' },
       ),
       query(

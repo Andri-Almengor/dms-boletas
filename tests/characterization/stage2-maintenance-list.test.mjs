@@ -85,3 +85,27 @@ test('Listado reutiliza el cálculo visible del detalle para los esperados hist�
   assert.match(summary, /expectedMaintenanceTotalFromCategories\(categories, counts\)/);
   assert.match(counts, /export function expectedMaintenanceTotalFromCategories/);
 });
+
+
+test('el historial finalizado conserva registros históricos y pagina todos los resultados sin desactivados', () => {
+  const rows = Array.from({ length: 127 }, (_, i) => ({
+    MantenimientoID: 'M-' + i, Cliente: i % 2 ? 'Beta' : 'Acme',
+    Estado: i % 2 ? ' FINALIZADA ' : 'FINALIZADO',
+    Activo: i % 3 ? true : '', Fecha: '2026-01-01',
+  }));
+  rows.push({ MantenimientoID: 'deleted', Cliente: 'Beta', Estado: 'FINALIZADO', Activo: false });
+  const result = [1, 2, 3, 4].map(page => selectMaintenancePage(rows, { activo: true, status: 'FINALIZADO', page, pageSize: 40, sortBy: 'Fecha', sortDir: 'desc' }));
+  assert.ok(result.every(p => p.total === 127));
+  assert.equal(new Set(result.flatMap(p => p.items.map(row => row.MantenimientoID))).size, 127);
+  const filtered = selectMaintenancePage(rows, { activo: true, status: 'FINALIZADO', cliente: 'Beta', page: 2, pageSize: 40 });
+  assert.equal(filtered.total, 63);
+  assert.equal(filtered.items.length, 23);
+});
+
+test('PostgreSQL aplica cliente antes de calcular el total y paginar', () => {
+  const sql = source('backend/src/infra/postgres.repository.queries.js');
+  const page = sql.slice(sql.indexOf('export async function queryPage'), sql.indexOf('export async function queryPage') + 6500);
+  assert.ok(page.indexOf('payload.cliente || payload.client') >= 0);
+  assert.ok(page.indexOf('payload.cliente || payload.client') < page.indexOf('const where ='));
+  assert.match(page, /NULLIF\(BTRIM\("Activo"\),''\)/);
+});
