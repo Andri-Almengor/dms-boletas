@@ -411,7 +411,7 @@ export default function TicketDetailPage() {
     setError('');
     try {
       const evidenceId = pick(item, ['EvidenciaID', 'id']);
-      await requestAvailable(MODULE_ROUTES.tickets.evidenceDelete, { evidenciaId }, sessionToken);
+      await requestAvailable(MODULE_ROUTES.tickets.evidenceDelete, { evidenciaId: evidenceId }, sessionToken);
       removeEvidence(evidenceId);
       setNotice('Evidencia eliminada. En una boleta finalizada, use “Reenviar a chats” para compartir el nuevo reporte.');
     } catch (err) {
