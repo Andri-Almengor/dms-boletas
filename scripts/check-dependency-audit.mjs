@@ -54,9 +54,8 @@ export function checkAudit({ audit, lock, environment, now = new Date() }) {
   if (!severe.length) return { environment, exceptions: [], vulnerabilities: reported };
 
   if (environment !== 'frontend') fatal(`se encontró una vulnerabilidad alta/crítica en ${environment}`);
-  if (!(now instanceof Date) || !Number.isFinite(now.getTime()) || now.getTime() > Date.parse(EXCEPTION.expiresAt)) {
-    fatal(`expiró la excepción de ${EXCEPTION.advisory}; revisar dependencia y riesgo`);
-  }
+  const critical = severe.filter(([, issue]) => issue.severity === 'critical').map(([name]) => name);
+  if (critical.length) fatal(`aviso crítico distinto al riesgo autorizado: ${critical.join(', ')}`);
   if (!lock?.packages || !onlyAcceptedAdvisory(vulnerabilities)) {
     fatal('faltan el lockfile o la evidencia del único aviso autorizado');
   }
@@ -78,6 +77,9 @@ export function checkAudit({ audit, lock, environment, now = new Date() }) {
   if (JSON.stringify(names) !== JSON.stringify(expectedNames)) {
     fatal('cambió el alcance del aviso; requiere una evaluación de riesgo nueva');
   }
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime()) || now.getTime() > Date.parse(EXCEPTION.expiresAt)) {
+    fatal(`expiró la excepción de ${EXCEPTION.advisory}; revisar dependencia y riesgo`);
+  }
   return { environment, exceptions: [EXCEPTION.advisory], vulnerabilities: reported };
 }
 
@@ -94,7 +96,9 @@ function main() {
     checkAudit({ audit: backend, environment: 'backend' }),
   ];
   for (const item of result) console.log(JSON.stringify(item));
-  console.log('Excepción temporal: GHSA-fc5q-39xc-vjpf, solo dependencias de compilación; el resto sigue bloqueante.');
+  if (result.some((item) => item.exceptions.length)) {
+    console.log('Excepción temporal: GHSA-fc5q-39xc-vjpf, solo dependencias de compilación; el resto sigue bloqueante.');
+  }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

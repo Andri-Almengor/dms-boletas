@@ -30,3 +30,9 @@ Antes del 18 de diciembre de 2026:
 4. Retirar la excepción de `scripts/check-dependency-audit.mjs` y exigir nuevamente cero altas/críticas en todo el árbol.
 
 **Estado:** excepción de riesgo técnica, temporal y visible; no se informa que existan cero vulnerabilidades en las dependencias de desarrollo.
+
+## Revisión del 18 de diciembre de 2026 (PR #405)
+
+GitHub retiró GHSA-fc5q-39xc-vjpf el 18 de noviembre de 2026 al determinar que no constituía un problema de seguridad. El artefacto de auditoría del PR #405 (run 50393245155) ya no contiene ese aviso; sí contiene un aviso crítico distinto en Vite 6.4.5 (GHSA-p4f5-76q4-ffq7, publicado en la base de avisos el 16 de diciembre). Se actualiza Vite a 6.4.6, la versión corregida de la misma rama, sin cambios de dependencias declaradas ni actualización mayor. Se conserva el bloqueo de avisos altos/críticos y la fecha original de expiración; la excepción permanece vencida. El diagnóstico comprueba primero los avisos críticos para no atribuirlos erróneamente a picomatch.
+
+Referencias: https://github.com/advisories/GHSA-fc5q-39xc-vjpf y https://github.com/vitejs/vite/releases/tag/v6.4.6. La validación completa corresponde al nuevo CI; los avisos moderados se siguen reportando.

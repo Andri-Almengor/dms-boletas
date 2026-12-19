@@ -86,3 +86,18 @@ test('no oculta avisos de severidad media, pero tampoco cambia el umbral actual'
   };
   assert.deepEqual(checkAudit(entry).exceptions, []);
 });
+
+test('identifica el aviso crítico de Vite aunque haya vencido la excepción de picomatch', () => {
+  const entry = {
+    environment: 'frontend',
+    now: new Date('2026-12-18T21:37:06Z'),
+    audit: {
+      metadata: { vulnerabilities: { high: 0, critical: 1, moderate: 1 } },
+      vulnerabilities: { vite: { severity: 'critical', via: [{ name: 'vite', url: 'https://github.com/advisories/GHSA-p4f5-76q4-ffq7' }] }, semver: { severity: 'moderate' } },
+    },
+  };
+  assert.throws(() => checkAudit(entry), /crítico distinto.*vite/);
+  delete entry.audit.vulnerabilities.vite;
+  entry.audit.metadata.vulnerabilities.critical = 0;
+  assert.deepEqual(checkAudit(entry).exceptions, []);
+});
