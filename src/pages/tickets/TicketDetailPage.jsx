@@ -492,7 +492,11 @@ export default function TicketDetailPage() {
           const note = pick(item, ['Nota', 'note']);
           const galleryKey = String(evidenceId || fileId || index);
           const galleryIndex = imageEvidenceIndexByKey.get(galleryKey) ?? 0;
-          return <article className="evidence-detail-card" key={evidenceId || index}><MediaPreview boletaUid={boletaUid} evidenceId={evidenceId} fileId={fileId} directUrl={url} mimeType={mimeType} mediaKind={mediaKind} alt={name} onOpen={() => setViewer({ items: imageEvidenceItems, initialIndex: galleryIndex })} /><div><strong>{name}</strong>{note && <p>{note}</p>}{String(pick(item, ['TipoMedio'])).toUpperCase() === 'VIDEO' && <small>Video · {Math.ceil(Number(pick(item, ['DuracionSegundos'], 0)))} s</small>}</div>{canEvidence && <div className="evidence-detail-card__actions"><button type="button" onClick={() => editEvidence(item)} disabled={processing} aria-label={`Editar ${name}`}><Icon name="edit" /></button><button type="button" onClick={() => deleteEvidence(item)} disabled={processing} aria-label={`Eliminar ${name}`}><Icon name="delete" /></button></div>}</article>;
+          return <article className="evidence-detail-card" key={evidenceId || index}><MediaPreview boletaUid={boletaUid} evidenceId={evidenceId} fileId={fileId} directUrl={url} mimeType={mimeType} mediaKind={mediaKind} alt={name} onOpen={({ previewSource, fullSource }) => setViewer({
+            items: imageEvidenceItems.map((entry, itemIndex) => itemIndex === galleryIndex
+              ? { ...entry, previewSource, fullSource } : entry),
+            initialIndex: galleryIndex,
+          })} /><div><strong>{name}</strong>{note && <p>{note}</p>}{String(pick(item, ['TipoMedio'])).toUpperCase() === 'VIDEO' && <small>Video · {Math.ceil(Number(pick(item, ['DuracionSegundos'], 0)))} s</small>}</div>{canEvidence && <div className="evidence-detail-card__actions"><button type="button" onClick={() => editEvidence(item)} disabled={processing} aria-label={`Editar ${name}`}><Icon name="edit" /></button><button type="button" onClick={() => deleteEvidence(item)} disabled={processing} aria-label={`Eliminar ${name}`}><Icon name="delete" /></button></div>}</article>;
         })}</div> : <div className="empty-state"><Icon name="perm_media" /><h2>Sin evidencias</h2><p>No hay archivos asociados a esta boleta.</p></div>}
 
         {canEvidence && <form className="evidence-inline-form ticket-detail-evidence-form" onSubmit={uploadEvidence}>

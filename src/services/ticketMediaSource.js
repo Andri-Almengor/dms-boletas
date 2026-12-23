@@ -3,6 +3,9 @@ import { scheduleMediaPreview } from './mediaPreviewQueue';
 import { evidenceMediaKind } from '../utils/evidenceMedia';
 
 const protectedSourceCache = new Map();
+const MAX_CACHED_SOURCES = 150;
+const SOURCE_TTL_MS = 8 * 60 * 1000; // menor que los 10 min del permiso de streaming
+export const TICKET_CARD_THUMBNAIL_WIDTH = 480;
 
 function clean(value = '') {
   return String(value || '').trim();
@@ -23,8 +26,9 @@ export function ticketMediaRequestKey({
   fileId,
   kind = 'evidence',
   sessionToken = '',
+  variant = 'original',
 }) {
-  return [sessionToken, boletaUid, evidenceId, fileId, kind].map(clean).join(':');
+  return [sessionToken, boletaUid, evidenceId, fileId, kind, variant].map(clean).join(':');
 }
 
 export function ticketMediaPreviewSource({
@@ -34,6 +38,7 @@ export function ticketMediaPreviewSource({
   alt,
   mediaKind,
   kind = 'evidence',
+  width = 1200,
 }) {
   if (canUseTicketMediaDirectly(directUrl)) return clean(directUrl);
   const hint = clean(mediaKind).toLowerCase();
@@ -43,7 +48,7 @@ export function ticketMediaPreviewSource({
       ? 'image'
       : evidenceMediaKind({ mimeType, name: alt });
   if (resolvedKind !== 'image' || !fileId) return '';
-  return `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1200`;
+  return `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w${Math.min(1200, Math.max(160, Number(width) || 1200))}`;
 }
 
 export async function requestTicketProtectedSource({
@@ -56,10 +61,12 @@ export async function requestTicketProtectedSource({
   signal,
   priority = 0,
   force = false,
+  variant = 'original',
 } = {}) {
-  const key = ticketMediaRequestKey({ boletaUid, evidenceId, fileId, kind, sessionToken });
-  if (!force && protectedSourceCache.has(key)) return protectedSourceCache.get(key);
-  if (force) protectedSourceCache.delete(key);
+  const key = ticketMediaRequestKey({ boletaUid, evidenceId, fileId, kind, sessionToken, variant });
+  const cached = protectedSourceCache.get(key);
+  if (!force && cached?.expiresAt > Date.now()) return cached.source;
+  protectedSourceCache.delete(key);
 
   const data = await scheduleMediaPreview(
     key,
@@ -69,16 +76,22 @@ export async function requestTicketProtectedSource({
       EvidenciaID: evidenceId,
       fileId,
       kind,
+      ...(variant === 'thumbnail' ? { variant } : {}),
     }, sessionToken, { signal: queueSignal }),
     { signal, priority },
   );
 
+  if (variant === 'thumbnail' && data?.variant !== 'thumbnail') throw new Error('Miniatura protegida no disponible.');
   const resolved = data?.streamUrl || data?.dataUrl || data?.DataURL || data?.url || '';
   if (!resolved) {
     if (data?.missing) throw new Error(data?.message || 'El archivo no está disponible.');
     throw new Error('El backend no devolvió el contenido del archivo.');
   }
-  protectedSourceCache.set(key, resolved);
+  // Never retain large inline files in the shared RAM cache.
+  if (data?.streamUrl) {
+    protectedSourceCache.set(key, { source: resolved, expiresAt: Date.now() + SOURCE_TTL_MS });
+    while (protectedSourceCache.size > MAX_CACHED_SOURCES) protectedSourceCache.delete(protectedSourceCache.keys().next().value);
+  }
   return resolved;
 }
 

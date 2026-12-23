@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -174,4 +175,100 @@ test('errores lentos quedan atribuibles sin registrar payloads ni contenido de a
   assert.match(observability, /responseBytes/);
   assert.match(observability, /topActionsBySheetsReads/);
   assert.match(observability, /topTablesByApiCalls/);
+});
+
+test('una carga cancelada permite volver a solicitar inmediatamente la misma evidencia', async () => {
+  const firstController = new AbortController();
+  let finishFirst;
+  const first = scheduleMediaPreview('cancelled-preview', () => new Promise((resolve) => {
+    finishFirst = resolve;
+  }), { signal: firstController.signal });
+  await new Promise((resolve) => setImmediate(resolve));
+  const aborted = assert.rejects(first, { name: 'AbortError' });
+  firstController.abort();
+  const second = scheduleMediaPreview('cancelled-preview', async () => 'nueva miniatura');
+  finishFirst('anterior');
+  await aborted;
+  assert.equal(await second, 'nueva miniatura');
+  await new Promise((resolve) => setImmediate(resolve));
+});
+
+test('galería larga reserva espacio, carga miniaturas solo al acercarse y no precarga originales al pasar el puntero', () => {
+  assert.match(mediaPreview, /width: kind === 'evidence' \? TICKET_CARD_THUMBNAIL_WIDTH : 1200/);
+  assert.match(mediaPreview, /\(nearViewport \|\| imageLoaded\) && !error/);
+  assert.match(mediaPreview, /setNearViewport\(entries.some\(\(entry\) => entry.isIntersecting\)\)/);
+  assert.match(mediaPreview, /return \(\) => controller.abort\(\)/);
+  assert.match(mediaPreview, /phase === 'thumbnail'\) setPhase\('original'\)/);
+  assert.doesNotMatch(mediaPreview, /onPointerEnter|onFocus=\{warmOriginal\}/);
+  assert.match(source('src/styles/ticket-detail-enhancements.css'), /\.media-preview-host--image \{\s*aspect-ratio: 4 \/ 3/);
+  assert.match(detailPage, /\{ \.\.\.entry, previewSource, fullSource \}/);
+});
+
+test('servicio de boleta separa miniatura y original, conserva URLs locales y renueva grants vencidos', async () => {
+  const calls = [];
+  let now = 1_000;
+  const code = ticketMediaSource.replace(/^import .*;\n/gm, '').replace(/\bexport /g, '');
+  const api = runInNewContext(`${code}\n;({ ticketMediaPreviewSource, requestTicketProtectedSource, TICKET_CARD_THUMBNAIL_WIDTH })`, {
+    Date: { now: () => now },
+    MODULE_ROUTES: { tickets: { mediaGet: ['boletas.media.get'] } },
+    evidenceMediaKind: ({ mimeType }) => mimeType?.startsWith('image/') ? 'image' : 'video',
+    scheduleMediaPreview: (_key, task) => task(undefined),
+    requestAvailable: async (_routes, payload, token) => {
+      calls.push({ ...payload, token });
+      return { variant: payload.variant || 'original', streamUrl: '/api/media/stream?token=' + calls.length };
+    },
+  });
+  const input = { boletaUid: 'b1', evidenceId: 'e1', fileId: 'f1', mimeType: 'image/jpeg', sessionToken: 'session-a' };
+  assert.equal(api.ticketMediaPreviewSource({ ...input, width: api.TICKET_CARD_THUMBNAIL_WIDTH }), 'https://drive.google.com/thumbnail?id=f1&sz=w480');
+  assert.equal(api.ticketMediaPreviewSource(input), 'https://drive.google.com/thumbnail?id=f1&sz=w1200');
+  assert.equal(api.ticketMediaPreviewSource({ ...input, directUrl: 'blob:local' }), 'blob:local');
+  assert.equal(api.ticketMediaPreviewSource({ ...input, mimeType: 'video/mp4' }), '');
+  assert.equal(await api.requestTicketProtectedSource(input, { variant: 'thumbnail' }), '/api/media/stream?token=1');
+  assert.equal(await api.requestTicketProtectedSource(input), '/api/media/stream?token=2');
+  assert.equal(await api.requestTicketProtectedSource(input, { variant: 'thumbnail' }), '/api/media/stream?token=1');
+  assert.equal(await api.requestTicketProtectedSource({ ...input, sessionToken: 'session-b' }, { variant: 'thumbnail' }), '/api/media/stream?token=3');
+  assert.equal(calls[0].variant, 'thumbnail');
+  assert.equal(calls[1].variant, undefined);
+  now += 8 * 60 * 1000;
+  assert.equal(await api.requestTicketProtectedSource(input, { variant: 'thumbnail' }), '/api/media/stream?token=4');
+});
+
+test('miniatura protegida usa metadata autorizada, nunca descarga el original ni sigue redirecciones no confiables', async () => {
+  const helpers = mediaStream.slice(mediaStream.indexOf('function trustedThumbnailUrl'), mediaStream.indexOf('export async function streamProtectedMedia'));
+  let metadata = { mimeType: 'image/jpeg', thumbnailLink: 'https://lh3.googleusercontent.com/drive-storage/photo' };
+  const requests = [];
+  let redirected = false;
+  class AppError extends Error {
+    constructor(code, message, status) { super(message); this.code = code; this.status = status; }
+  }
+  const result = { ok: true, status: 200, headers: new Headers({ 'content-type': 'image/jpeg' }) };
+  const fetchDriveThumbnail = runInNewContext(`${helpers}\nfetchDriveThumbnail`, {
+    URL, AppError,
+    clean: (value) => String(value ?? '').trim(),
+    getDriveFile: async (fileId) => { assert.equal(fileId, 'file-1'); return metadata; },
+    driveMediaError: (status) => new AppError('DRIVE_ERROR', 'Drive', status),
+    fetch: async (url, options) => {
+      requests.push(String(url));
+      assert.equal(options.headers.Authorization, 'Bearer test-token');
+      assert.equal(options.redirect, 'manual');
+      if (redirected) return { status: 302, headers: new Headers({ location: 'https://example.com/steal' }), body: { cancel: async () => {} } };
+      return result;
+    },
+  });
+  const signal = new AbortController().signal;
+  assert.equal(await fetchDriveThumbnail({ fileId: 'file-1' }, 'test-token', signal), result);
+  assert.deepEqual(requests, ['https://lh3.googleusercontent.com/drive-storage/photo']);
+  metadata = { ...metadata, thumbnailLink: 'https://example.com/steal' };
+  await assert.rejects(fetchDriveThumbnail({ fileId: 'file-1' }, 'test-token', signal), { code: 'MEDIA_THUMBNAIL_UNAVAILABLE' });
+  assert.equal(requests.length, 1);
+  metadata = { ...metadata, thumbnailLink: 'https://lh3.googleusercontent.com/photo' };
+  redirected = true;
+  await assert.rejects(fetchDriveThumbnail({ fileId: 'file-1' }, 'test-token', signal), { code: 'MEDIA_THUMBNAIL_UNAVAILABLE' });
+  assert.equal(requests.length, 2, 'no reenviar el token a un host no autorizado');
+  metadata = { mimeType: 'video/mp4', thumbnailLink: 'https://lh3.googleusercontent.com/video' };
+  await assert.rejects(fetchDriveThumbnail({ fileId: 'file-1' }, 'test-token', signal), { code: 'MEDIA_THUMBNAIL_UNAVAILABLE' });
+  assert.equal(requests.length, 2);
+  assert.match(mediaPatch, /kind === 'evidence' && !isVideo\(row\) && ctx.payload\?\.variant === 'thumbnail'/);
+  assert.match(mediaStream, /'disposition', 'fileName', 'variant'/);
+  assert.match(mediaStream, /Cache-Control', 'private, no-store'/);
 });

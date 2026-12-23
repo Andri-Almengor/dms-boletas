@@ -14,10 +14,9 @@ test('boletas usan thumbnail ligero y reservan el original protegido para cuando
   assert.match(mediaSource, /drive\.google\.com\/thumbnail\?id=/);
   assert.match(mediaSource, /requestTicketProtectedSource/);
   assert.match(mediaSource, /protectedSourceCache/);
-  assert.match(preview, /const shouldLoadOriginalNow = knownKind !== 'image' \|\| !previewSource/);
-  assert.match(preview, /onPointerEnter=\{warmOriginal\}/);
-  assert.match(preview, /onFocus=\{warmOriginal\}/);
-  assert.match(preview, /previewFailed/);
+  assert.match(preview, /const initialPhase = knownKind === 'image' && previewSource \? 'direct'/);
+  assert.doesNotMatch(preview, /onPointerEnter=\{warmOriginal\}|onFocus=\{warmOriginal\}/);
+  assert.match(preview, /phase === 'thumbnail'/);
   assert.match(preview, /mediaKindHint/);
   assert.match(mediaSource, /hint\.includes\('imagen'\)/);
 });

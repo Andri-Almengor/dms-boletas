@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../AuthContext';
 import Icon from '../common/Icon';
 import {
   requestTicketProtectedSource,
   ticketMediaPreviewSource,
+  TICKET_CARD_THUMBNAIL_WIDTH,
 } from '../../services/ticketMediaSource';
 import { evidenceMediaKind } from '../../utils/evidenceMedia';
 
@@ -20,13 +21,13 @@ export default function MediaPreview({
 }) {
   const { sessionToken } = useAuth();
   const hostRef = useRef(null);
-  const loadControllerRef = useRef(null);
-  const attemptedRef = useRef(false);
-  const [fullSource, setFullSource] = useState('');
-  const [previewFailed, setPreviewFailed] = useState(false);
   const [nearViewport, setNearViewport] = useState(false);
+  const [phase, setPhase] = useState('direct');
+  const [protectedSource, setProtectedSource] = useState('');
   const [loading, setLoading] = useState(false);
+  const [imageLoaded, setImageLoaded] = useState(false);
   const [error, setError] = useState('');
+  const [retryCount, setRetryCount] = useState(0);
 
   const mediaKindHint = String(mediaKind || '').toLowerCase();
   const knownKind = mediaKindHint.includes('video')
@@ -41,53 +42,15 @@ export default function MediaPreview({
     mediaKind,
     alt,
     kind,
+    width: kind === 'evidence' ? TICKET_CARD_THUMBNAIL_WIDTH : 1200,
   }), [directUrl, fileId, mimeType, mediaKind, alt, kind]);
   const canRequestProtected = Boolean(evidenceId || fileId || kind === 'signature');
-  const imageSource = !previewFailed && previewSource ? previewSource : fullSource;
-
-  const loadProtectedMedia = useCallback(async (force = false, priority = 0) => {
-    if (!canRequestProtected || (!force && attemptedRef.current && fullSource)) return fullSource;
-    attemptedRef.current = true;
-    loadControllerRef.current?.abort();
-    const controller = new AbortController();
-    loadControllerRef.current = controller;
-    setLoading(true);
-    setError('');
-    try {
-      const resolved = await requestTicketProtectedSource({
-        boletaUid,
-        evidenceId,
-        fileId,
-        kind,
-        sessionToken,
-      }, {
-        signal: controller.signal,
-        priority,
-        force,
-      });
-      if (!controller.signal.aborted) setFullSource(resolved);
-      return resolved;
-    } catch (requestError) {
-      if (requestError?.name === 'AbortError') return '';
-      if (!controller.signal.aborted) {
-        setError(requestError.message || 'No se pudo cargar el archivo.');
-        if (!previewSource) setFullSource('');
-      }
-      return '';
-    } finally {
-      if (loadControllerRef.current === controller) loadControllerRef.current = null;
-      if (!controller.signal.aborted) setLoading(false);
-    }
-  }, [
-    boletaUid,
-    evidenceId,
-    fileId,
-    kind,
-    sessionToken,
-    canRequestProtected,
-    fullSource,
-    previewSource,
-  ]);
+  const canRequestThumbnail = knownKind === 'image' && kind === 'evidence' && Boolean(evidenceId);
+  const initialPhase = knownKind === 'image' && previewSource ? 'direct'
+    : canRequestThumbnail ? 'thumbnail' : 'original';
+  const imageSource = (nearViewport || imageLoaded) && !error
+    ? (phase === 'direct' ? previewSource : protectedSource) : '';
+  const fullSource = phase === 'original' && !error ? protectedSource : '';
 
   useEffect(() => {
     const node = hostRef.current;
@@ -98,61 +61,83 @@ export default function MediaPreview({
     }
 
     const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) {
-        setNearViewport(true);
-        observer.disconnect();
-      }
+      setNearViewport(entries.some((entry) => entry.isIntersecting));
     }, { rootMargin: '300px 0px' });
     observer.observe(node);
     return () => observer.disconnect();
   }, [boletaUid, evidenceId, fileId, kind]);
 
   useEffect(() => {
-    attemptedRef.current = false;
-    loadControllerRef.current?.abort();
-    setError('');
+    setPhase(initialPhase);
+    setProtectedSource('');
+    setImageLoaded(false);
     setLoading(false);
-    setFullSource('');
-    setPreviewFailed(false);
+    setError('');
+    setRetryCount(0);
+  }, [boletaUid, evidenceId, fileId, kind, sessionToken, initialPhase, previewSource]);
 
-    const shouldLoadOriginalNow = knownKind !== 'image' || !previewSource;
-    if (nearViewport && shouldLoadOriginalNow && canRequestProtected) loadProtectedMedia(false, 10);
-    else if (nearViewport && !previewSource && !canRequestProtected) {
-      setError('El registro no tiene un archivo disponible.');
+  // The browser does not receive any image src (including a Drive thumbnail)
+  // until this card intersects the loading margin. Protected requests reuse the
+  // shared queue. Full images are not warmed by hover/focus over the gallery.
+  useEffect(() => {
+    if (!nearViewport || phase === 'direct' || protectedSource || error) return undefined;
+    if (!canRequestProtected) {
+      if (previewSource) setProtectedSource(previewSource);
+      else setError('El registro no tiene un archivo disponible.');
+      return undefined;
     }
 
-    return () => {
-      loadControllerRef.current?.abort();
-      loadControllerRef.current = null;
-    };
-  }, [
-    boletaUid,
-    evidenceId,
-    fileId,
-    kind,
-    sessionToken,
-    nearViewport,
-    knownKind,
-    previewSource,
-    canRequestProtected,
-  ]);
+    const controller = new AbortController();
+    setLoading(true);
+    setError('');
+    setProtectedSource('');
+    setImageLoaded(false);
+    requestTicketProtectedSource({
+      boletaUid,
+      evidenceId,
+      fileId,
+      kind,
+      sessionToken,
+    }, {
+      signal: controller.signal,
+      priority: 10,
+      force: retryCount > 0,
+      variant: phase,
+    }).then((resolved) => {
+      if (!controller.signal.aborted) {
+        setLoading(false);
+        setProtectedSource(resolved);
+      }
+    }).catch((requestError) => {
+      if (controller.signal.aborted || requestError?.name === 'AbortError') return;
+      if (phase === 'thumbnail') setPhase('original');
+      else setError(requestError.message || 'No se pudo cargar el archivo.');
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [nearViewport, phase, retryCount, boletaUid, evidenceId, fileId, kind, sessionToken, canRequestProtected, previewSource, protectedSource, error]);
 
-  const warmOriginal = useCallback(() => {
-    if (knownKind !== 'image' || !canRequestProtected) return;
-    loadProtectedMedia(false, 100).catch(() => {});
-  }, [knownKind, canRequestProtected, loadProtectedMedia]);
+  function handleImageError() {
+    setImageLoaded(false);
+    setProtectedSource('');
+    if (phase === 'direct' && canRequestProtected) setPhase(canRequestThumbnail ? 'thumbnail' : 'original');
+    else if (phase === 'thumbnail') setPhase('original');
+    else setError('No se pudo mostrar la imagen.');
+  }
 
-  async function retry() {
-    attemptedRef.current = false;
-    setNearViewport(true);
-    setPreviewFailed(true);
-    await loadProtectedMedia(true, 200);
+  function retry() {
+    setError('');
+    setImageLoaded(false);
+    setProtectedSource('');
+    setPhase(canRequestThumbnail ? 'thumbnail' : 'original');
+    setRetryCount((count) => count + 1);
   }
 
   function openImage() {
     onOpen?.({
-      previewSource: imageSource,
-      fullSource,
+      previewSource: imageLoaded ? imageSource : '',
+      fullSource: imageLoaded ? fullSource : '',
       evidenceId,
       fileId,
       kind,
@@ -163,12 +148,13 @@ export default function MediaPreview({
     });
   }
 
+  const isImage = knownKind === 'image';
+  const waiting = !error && (!nearViewport || !imageSource || (isImage && !imageLoaded));
   return (
-    <div ref={hostRef} className="media-preview-host">
-      {!nearViewport && !imageSource && <div className="media-loading media-loading--deferred"><Icon name={knownKind === 'video' ? 'videocam' : knownKind === 'image' ? 'image' : 'description'} /> <span>Vista previa</span></div>}
-      {nearViewport && loading && !imageSource && !fullSource && <div className="media-loading"><Icon name="progress_activity" /> Cargando...</div>}
-      {nearViewport && error && !imageSource && !fullSource && <div className="media-error"><Icon name="broken_image" /> <span>{error}</span>{canRequestProtected && <button type="button" onClick={retry}>Reintentar</button>}</div>}
-      {nearViewport && !loading && !error && !imageSource && !fullSource && <div className="media-error"><Icon name="hide_image" /><span>Archivo no disponible</span></div>}
+    <div ref={hostRef} className={`media-preview-host${isImage ? ' media-preview-host--image' : ''}`}>
+      {!nearViewport && !imageSource && !fullSource && <div className="media-loading media-loading--deferred"><Icon name={knownKind === 'video' ? 'videocam' : isImage ? 'image' : 'description'} /> <span>Vista previa</span></div>}
+      {nearViewport && !error && (isImage ? !imageSource : !fullSource) && <div className="media-loading" role="status"><Icon name="progress_activity" /> Cargando...</div>}
+      {nearViewport && error && <div className="media-error"><Icon name="broken_image" /> <span>{error}</span>{canRequestProtected && <button type="button" onClick={retry}>Reintentar</button>}{isImage && canRequestProtected && onOpen && <button type="button" onClick={openImage}>Abrir original</button>}</div>}
 
       {fullSource && knownKind === 'video' && (
         <div className="media-preview-video">
@@ -177,35 +163,28 @@ export default function MediaPreview({
         </div>
       )}
 
-      {fullSource && knownKind !== 'video' && knownKind !== 'image' && (
+      {fullSource && knownKind !== 'video' && !isImage && (
         <a className="evidence-file-link" href={fullSource} target="_blank" rel="noreferrer"><Icon name="description" /> Abrir archivo</a>
       )}
 
-      {imageSource && knownKind === 'image' && (
+      {imageSource && isImage && (
         <button
           className="media-preview-button"
           type="button"
           onClick={openImage}
-          onPointerEnter={warmOriginal}
-          onFocus={warmOriginal}
           aria-label={`Abrir ${alt || 'evidencia'}`}
         >
           <img
+            key={imageSource}
             src={imageSource}
             alt={alt || 'Evidencia'}
             loading="lazy"
             decoding="async"
             referrerPolicy="no-referrer"
-            onError={() => {
-              if (!previewFailed && previewSource) {
-                setPreviewFailed(true);
-                if (!fullSource) loadProtectedMedia(false, 150);
-                return;
-              }
-              setError('No se pudo mostrar la imagen.');
-            }}
+            onLoad={() => setImageLoaded(true)}
+            onError={handleImageError}
           />
-          {loading && !previewSource && <span className="media-preview-button__loading"><Icon name="progress_activity" /></span>}
+          {waiting && <span className="media-preview-button__loading"><Icon name="progress_activity" /></span>}
         </button>
       )}
     </div>

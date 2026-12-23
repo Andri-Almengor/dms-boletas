@@ -306,3 +306,24 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* Reserva espacio antes de cargar la miniatura para que una galería larga
+ * no colapse y dispare todos los observadores de visibilidad a la vez. */
+.ticket-detail-page .evidence-detail-card .media-preview-host--image {
+  aspect-ratio: 4 / 3;
+  min-width: 0;
+  display: grid;
+  align-items: stretch;
+  background: var(--surface-low);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.ticket-detail-page .evidence-detail-card .media-preview-host--image > .media-preview-button,
+.ticket-detail-page .evidence-detail-card .media-preview-host--image > .media-loading,
+.ticket-detail-page .evidence-detail-card .media-preview-host--image > .media-error {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+}
