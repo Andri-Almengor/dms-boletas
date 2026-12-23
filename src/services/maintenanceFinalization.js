@@ -62,19 +62,20 @@ function markCachedData(data, maintenanceId, requestId) {
     : data;
 }
 
-async function markCachedFinalization(maintenanceId, requestId) {
+async function markCachedFinalization(maintenanceId, requestId, sessionToken) {
   await updateCachedResponses(
     (entry) => {
       const route = String(entry?.key || '').split('|')[1]?.toLowerCase() || '';
       return route.includes('maintenance.') || route.includes('mantenimientos.');
     },
     (data) => markCachedData(data, maintenanceId, requestId),
+    { sessionToken, resource: 'maintenance', entityId: maintenanceId },
   ).catch(() => 0);
 }
 
 async function queueFinalization(
   maintenanceId,
-  { retry = false, mode = MAINTENANCE_FINALIZATION_MODES.AUTO } = {},
+  { sessionToken, retry = false, mode = MAINTENANCE_FINALIZATION_MODES.AUTO } = {},
 ) {
   const payload = maintenanceFinalizationPayload(maintenanceId, { retry, mode });
   const immediate = payload.finalizationMode === MAINTENANCE_FINALIZATION_MODES.NOW;
@@ -93,7 +94,7 @@ async function queueFinalization(
     dependsOnLocalIds: isOfflineLocalId(maintenanceId) ? [maintenanceId] : [],
     priority: MAINTENANCE_FINALIZATION_PRIORITY,
   });
-  await markCachedFinalization(maintenanceId, payload.finalizationRequestId);
+  await markCachedFinalization(maintenanceId, payload.finalizationRequestId, sessionToken);
 
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('dms-maintenance-finalization-queued', {
@@ -140,7 +141,7 @@ export async function requestMaintenanceFinalization({
   const browserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
 
   if (browserOffline || blockers.length || existingFinalize) {
-    return queueFinalization(id, { retry, mode });
+    return queueFinalization(id, { sessionToken, retry, mode });
   }
 
   const payload = maintenanceFinalizationPayload(id, { retry, mode });
@@ -148,7 +149,7 @@ export async function requestMaintenanceFinalization({
     return await requestAvailable(MODULE_ROUTES.maintenance.finalize, payload, sessionToken);
   } catch (error) {
     if (!isNetworkError(error)) throw error;
-    return queueFinalization(id, { retry, mode });
+    return queueFinalization(id, { sessionToken, retry, mode });
   }
 }
 

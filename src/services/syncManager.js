@@ -409,7 +409,36 @@ function onlineNow() {
   return typeof navigator === 'undefined' || navigator.onLine !== false;
 }
 
-function currentSessionToken() {
+export function readSyncIdentity(sessionToken) {
+  if (!sessionToken || typeof localStorage === 'undefined') return null;
+  try {
+    const stored = JSON.parse(localStorage.getItem('dms_session') || '{}');
+    if (!stored?.sessionToken || stored.sessionToken !== sessionToken) return null;
+    const userId = String(stored?.user?.UsuarioID || stored?.user?.id || '').trim();
+    if (!userId) return null;
+    return {
+      userId,
+      permissions: Array.isArray(stored.permissions) ? stored.permissions : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+// Resolve the already authorized scope. Do not synthesize a server scope
+// or reuse another user's snapshot when the current one is missing.
+export async function activeCacheScope(sessionToken, resource, entityId = '') {
+  const identity = readSyncIdentity(sessionToken);
+  if (!identity || !resource) return '';
+  const { userId, permissions } = identity;
+  if (await securityBlocked(userId, permissions)) return '';
+  const state = (entityId && await readState(resource, userId, permissions, entityId))
+    || await readState(resource, userId, permissions);
+  if (state?.securityInvalidated || state?.enabled === false) return '';
+  return clean(state?.cacheScope);
+}
+
+export function currentSessionToken() {
   if (typeof localStorage === 'undefined') return '';
   try {
     return clean(JSON.parse(localStorage.getItem('dms_session') || '{}')?.sessionToken);
@@ -769,6 +798,14 @@ function securityRefreshRequiredError() {
   return error;
 }
 
+function cannotFallback(error, signal, probe = false) {
+  if (signal?.aborted || error?.name === 'AbortError') return true;
+  // Older servers may not expose sync.delta. Only a missing probe can fall
+  // back to the legacy action. Never replay a denied authoritative request.
+  if (probe && error?.status === 404) return false;
+  return error?.status >= 400 && error.status < 500;
+}
+
 export async function requestSynchronizedCollection(
   routes,
   payload = {},
@@ -806,7 +843,8 @@ export async function requestSynchronizedCollection(
       const probe = await probeSnapshot(resource, sessionToken, signal);
       if (probe.enabled === false || probe.reason === 'sync_unsafe') return requestAvailable(routes, payload, sessionToken, { signal });
       snapshotBasis = stateFromDelta(probe);
-    } catch {
+    } catch (error) {
+      if (cannotFallback(error, signal, true)) throw error;
       return requestAvailable(routes, payload, sessionToken, { signal });
     }
   }
@@ -824,7 +862,8 @@ export async function requestSynchronizedCollection(
     state = committed.state || state;
     scheduleSync({ resource, routes, payload, sessionToken, userId, permissions });
     return data;
-  } catch {
+  } catch (error) {
+    if (cannotFallback(error, signal)) throw error;
     return requestAvailable(routes, payload, sessionToken, { signal });
   }
 }
@@ -867,7 +906,8 @@ export async function requestSynchronizedDetail(
       const probe = await probeSnapshot(resource, sessionToken, signal, targetId);
       if (probe.enabled === false || probe.reason === 'sync_unsafe') return requestAvailable(routes, payload, sessionToken, { signal });
       snapshotBasis = stateFromDelta(probe);
-    } catch {
+    } catch (error) {
+      if (cannotFallback(error, signal, true)) throw error;
       return requestAvailable(routes, payload, sessionToken, { signal });
     }
   }
@@ -885,7 +925,8 @@ export async function requestSynchronizedDetail(
     state = committed.state || state;
     scheduleDetailSync({ resource, entityId: targetId, routes, payload, sessionToken, userId, permissions });
     return data;
-  } catch {
+  } catch (error) {
+    if (cannotFallback(error, signal)) throw error;
     return requestAvailable(routes, payload, sessionToken, { signal });
   }
 }

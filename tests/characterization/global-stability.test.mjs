@@ -107,13 +107,14 @@ import { transform } from 'esbuild';
 test('AuthProvider retains cached session on network failure and clears it on 401', async () => {
   for (const error of [new TypeError('Failed to fetch'), {status:503}, {status:401}]) {
     const cached={sessionToken:'fixture-token',user:{UsuarioID:'fixture-user'},permissions:['BOLETAS_VER']};
+    let invalidations = 0;
     const storage=new Map([['dms_session',JSON.stringify(cached)]]);
     const state=[];let cursor=0;let effects=[];let captured;
     const React={createElement:(_type,props)=>{captured=props.value;return null;}};
     const fixture={React,createContext:()=>({Provider:'provider'}),useContext:()=>null,
       useMemo:fn=>fn(),useState:initial=>{const index=cursor++;if(!(index in state))state[index]=initial;return [state[index],value=>{state[index]=value;}];},useEffect:fn=>effects.push(fn),
       localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
-      apiRequest:async()=>{throw error;},isAuthenticationError,hasImpliedOperationalClientPermission:()=>false};
+      clearReadCache:()=>{invalidations++},apiRequest:async()=>{throw error;},isAuthenticationError,hasImpliedOperationalClientPermission:()=>false};
     globalThis.__authFixture=fixture;
     let source=readFileSync(new URL('../../src/context/AuthContext.jsx',import.meta.url),'utf8').replace(/import[^;]+;\n/g,'');
     source='const {'+Object.keys(fixture).join(',')+'}=globalThis.__authFixture;\n'+source;
@@ -121,6 +122,7 @@ test('AuthProvider retains cached session on network failure and clears it on 40
     const module=await import('data:text/javascript;base64,'+Buffer.from(code+'\n//'+Math.random()).toString('base64'));
     module.AuthProvider({children:null});effects[0]();await new Promise(r=>setImmediate(r));
     cursor=0;effects=[];module.AuthProvider({children:null});
+    assert.equal(invalidations, error.status === 401 ? 1 : 0);
     if(error.status===401){assert.equal(captured.user,null);assert.equal(storage.has('dms_session'),false);}
     else {assert.deepEqual(captured.user,cached.user);assert.equal(captured.sessionToken,cached.sessionToken);assert.deepEqual(captured.permissions,cached.permissions);assert.equal(storage.has('dms_session'),true);}
     assert.equal(captured.loading,false);

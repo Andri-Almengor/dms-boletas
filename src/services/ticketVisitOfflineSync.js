@@ -1,3 +1,4 @@
+import { currentSessionToken } from './syncManager';
 import { listQueuedOperations, updateCachedResponses } from './offlineStore';
 import { normalizeItems, pick } from './moduleApi';
 
@@ -25,6 +26,8 @@ function relatedCreateOperations(operations) {
 }
 
 async function rebuildOfflineVisitGroups() {
+  const sessionToken = currentSessionToken();
+  if (!sessionToken) return;
   const operations = relatedCreateOperations(await listQueuedOperations());
   if (!operations.length) return;
 
@@ -83,6 +86,7 @@ async function rebuildOfflineVisitGroups() {
           offlineQueued: true,
         };
       },
+      { sessionToken, resource: 'ticket', entityId: parentId },
     );
   }
 }

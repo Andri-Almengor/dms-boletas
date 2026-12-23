@@ -97,10 +97,11 @@ test('la tarjeta offline abre el editor modal sin cambiar la URL', () => {
   }
 });
 
-test('el editor offline se monta globalmente y persiste sobre la misma pantalla', () => {
+test('el editor offline comparte sesión, se carga al solicitarlo y persiste sobre la misma pantalla', () => {
   const feedback = source('src/services/maintenanceDeviceCreatedFeedback.js');
   const editor = source('src/services/maintenanceOfflineDeviceEditor.jsx');
   const routes = source('src/services/maintenanceRoutes.js');
+  const shell = source('src/components/layout/AppShell.jsx');
 
   assert.match(feedback, /dms-open-offline-maintenance-device/);
   assert.doesNotMatch(feedback, /window\.history\.pushState/);
@@ -109,8 +110,12 @@ test('el editor offline se monta globalmente y persiste sobre la misma pantalla'
   assert.match(feedback, /edit\.type = 'button'/);
   assert.doesNotMatch(feedback, /edit\.href\s*=/);
 
-  assert.match(routes, /maintenanceOfflineDeviceEditor/);
-  assert.match(editor, /createRoot/);
+  assert.doesNotMatch(routes, /maintenanceOfflineDeviceEditor|MODULE_ROUTES\.maintenance\s*=/);
+  assert.match(shell, /lazy\(\(\) => import\('.*maintenanceOfflineDeviceEditor'\)/);
+  assert.match(shell, /<OfflineDeviceEditorHost/);
+  assert.match(shell, /removeEventListener\(OFFLINE_DEVICE_EDITOR_EVENT, open\)/);
+  assert.match(editor, /createPortal/);
+  assert.doesNotMatch(editor, /createRoot|AuthProvider/);
   assert.match(editor, /MaintenanceDeviceEditor/);
   assert.match(editor, /requestAvailable\([\s\S]*MODULE_ROUTES\.maintenance\.get/);
   assert.match(editor, /persistMaintenanceDevice/);

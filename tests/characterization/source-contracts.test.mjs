@@ -67,7 +67,7 @@ test('la capa HTTP mantiene deduplicación, caché corta, reintentos y cancelaci
     'const READ_STALE_MS = 5 * 60_000;',
     'const TRANSIENT_RETRY_DELAYS_MS = [700, 1500, 2800];',
     'const pendingReads = new Map();',
-    'if (!signal && pendingReads.has(key)) return pendingReads.get(key);',
+    'return subscribeRead(key, entry, signal);',
     'signal,',
     'function retryDelayMs(error, attempt)',
     'await wait(retryDelayMs(error, attempt), signal);',

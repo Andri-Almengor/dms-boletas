@@ -6,13 +6,21 @@ const migrationRun = '00000000-0000-0000-0000-000000000001';
 const results = [];
 
 async function explain(name, sql, params = []) {
-  const started = performance.now();
-  const response = await client.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`, params);
-  const wallMs = performance.now() - started;
-  const planRoot = response.rows[0]?.['QUERY PLAN']?.[0] || {};
+  const samples = [];
+  for (let i = 0; i < 23; i++) {
+    const started = performance.now();
+    const response = await client.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`, params);
+    const wallMs = performance.now() - started;
+    const planRoot = response.rows[0]['QUERY PLAN'][0];
+    if (i >= 2) samples.push({ planRoot, wallMs });
+  }
+  samples.sort((a, b) => a.planRoot['Execution Time'] - b.planRoot['Execution Time']);
+  const { planRoot, wallMs } = samples[10];
   const plan = planRoot.Plan || {};
   results.push({
     name,
+    samples: samples.length,
+    p95ExecutionMs: samples[19].planRoot['Execution Time'],
     planningMs: Number(planRoot['Planning Time'] || 0),
     executionMs: Number(planRoot['Execution Time'] || 0),
     wallMs: Number(wallMs.toFixed(3)),

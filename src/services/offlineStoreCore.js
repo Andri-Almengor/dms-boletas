@@ -247,32 +247,36 @@ export async function readCachedResponse(key, maxAgeMs = CACHE_MAX_AGE_MS) {
   return entry.data;
 }
 
-export async function updateCachedResponses(predicate, updater) {
+export async function updateCachedResponses(predicate, updater, scopes = null) {
   const db = await openDatabase();
   if (!db) return 0;
   let selectedCount = 0;
   await new Promise((resolve, reject) => {
     const transaction = db.transaction(CACHE_STORE, 'readwrite');
     const store = transaction.objectStore(CACHE_STORE);
-    const request = store.openCursor();
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) return;
-      const entry = cursor.value;
-      let selected = false;
-      try { selected = Boolean(predicate(entry)); } catch { selected = false; }
-      if (selected) {
-        selectedCount += 1;
-        try {
-          const nextData = updater(entry.data, entry);
-          if (nextData !== undefined) cursor.update({ ...entry, data: nextData, savedAt: Date.now() });
-        } catch {
-          // Una entrada dañada no debe impedir actualizar las demás.
+    // Reuse the same prefix bounds as commitSyncCacheUpdate. Both legacy
+    // and incremental responses are patched in one transaction.
+    for (const scope of scopes || [null]) {
+      const request = scope ? store.openCursor(IDBKeyRange.bound(`${scope}|`, `${scope}|\uffff`)) : store.openCursor();
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        const entry = cursor.value;
+        let selected = false;
+        try { selected = Boolean(predicate(entry)); } catch { selected = false; }
+        if (selected) {
+          selectedCount += 1;
+          try {
+            const nextData = updater(entry.data, entry);
+            if (nextData !== undefined) cursor.update({ ...entry, data: nextData, savedAt: Date.now() });
+          } catch {
+            // Una entrada dañada no debe impedir actualizar las demás.
+          }
         }
-      }
-      cursor.continue();
-    };
-    request.onerror = () => reject(request.error || new Error('No fue posible actualizar la caché local.'));
+        cursor.continue();
+      };
+      request.onerror = () => reject(request.error || new Error('No fue posible actualizar la caché local.'));
+    }
     transaction.oncomplete = resolve;
     transaction.onerror = () => reject(transaction.error || new Error('No fue posible actualizar la caché local.'));
     transaction.onabort = () => reject(transaction.error || new Error('La actualización local fue cancelada.'));
