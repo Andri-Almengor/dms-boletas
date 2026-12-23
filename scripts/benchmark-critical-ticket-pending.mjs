@@ -8,19 +8,20 @@ import { criticalTickets } from '../tests/fixtures/critical-tickets.mjs';
 
 const BASE_SHA = process.env.CRITICAL_LIST_BASE_SHA || '8bcaacc5a56709deb62cba5b8972e21e5ceba9bb';
 const WARMUPS = 2;
-const MEASUREMENTS = 7;
+const MEASUREMENTS = 21;
 const DATASETS = [1000, 10000];
 const ARTIFACT = '.artifacts/critical-ticket-routes-benchmark.json';
 
 const sourceAt = (ref, path) => execFileSync('git', ['show', `${ref}:${path}`], { encoding: 'utf8' });
 const currentSource = path => readFileSync(path, 'utf8');
 
-function median(values) {
+function percentiles(values) {
   const ordered = [...values].sort((a, b) => a - b);
-  return Number(ordered[Math.floor(ordered.length / 2)].toFixed(3));
+  const at = q => Number(ordered[Math.ceil(ordered.length * q) - 1].toFixed(3));
+  return { medianMs: at(0.5), p95Ms: at(0.95) };
 }
 
-async function medianAsync(factory) {
+async function measureAsync(factory) {
   for (let i = 0; i < WARMUPS; i++) await factory()();
   const values = [];
   for (let i = 0; i < MEASUREMENTS; i++) {
@@ -29,7 +30,7 @@ async function medianAsync(factory) {
     await operation();
     values.push(performance.now() - started);
   }
-  return median(values);
+  return percentiles(values);
 }
 
 function loadFilterRows(source) {
@@ -148,7 +149,7 @@ function withTables(tables, operation) {
   };
 }
 
-function summarize(work, medianMs) {
+function summarize(work, timing) {
   return {
     rowsInspected: work.stats.rowsInspected,
     logicalTicketPasses: work.stats.logicalTicketPasses,
@@ -159,7 +160,7 @@ function summarize(work, medianMs) {
     peakRetainedForSort: work.stats.peakRetainedForSort,
     sortCalls: work.stats.sortCalls,
     tableReads: work.stats.tableReads,
-    medianMs,
+    ...timing,
   };
 }
 
@@ -186,8 +187,8 @@ for (const count of DATASETS) {
   assert.equal(before.stats.peakRetainedForSort, before.result.total);
   assert.equal(after.stats.peakRetainedForSort, 50);
 
-  const beforeMedian = await medianAsync(() => withTables(tables, () => beforeList({ ...admin, payload })));
-  const afterMedian = await medianAsync(() => withTables(tables, () => afterList({ ...admin, payload })));
+  const beforeMedian = await measureAsync(() => withTables(tables, () => beforeList({ ...admin, payload })));
+  const afterMedian = await measureAsync(() => withTables(tables, () => afterList({ ...admin, payload })));
 
   report.datasets[String(count)].pending = {
     measuredScenario: 'admin',
@@ -207,8 +208,8 @@ for (const count of DATASETS) {
   console.log(`after retained: ${after.stats.peakRetainedForSort}`);
   console.log(`before sorted: ${before.stats.elementsSorted}`);
   console.log(`after sorted: ${after.stats.elementsSorted}`);
-  console.log(`before medianMs: ${beforeMedian}`);
-  console.log(`after medianMs: ${afterMedian}`);
+  console.log(`before medianMs: ${beforeMedian.medianMs}`);
+  console.log(`after medianMs: ${afterMedian.medianMs}`);
   console.log(`total matches: ${after.result.total}`);
 }
 

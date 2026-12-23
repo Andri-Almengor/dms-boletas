@@ -11,19 +11,20 @@ import { criticalTickets } from '../tests/fixtures/critical-tickets.mjs';
 const LIST_BASE_SHA = process.env.CRITICAL_LIST_BASE_SHA || '8bcaacc5a56709deb62cba5b8972e21e5ceba9bb';
 const DETAIL_BASE_SHA = process.env.CRITICAL_DETAIL_BASE_SHA || 'c3d0b9ecad2e2e9e5e859abd2cc2aca87449469b';
 const WARMUPS = 2;
-const MEASUREMENTS = 7;
-const DATASETS = [1000, 10000];
+const MEASUREMENTS = 21;
+const DATASETS = [100, 1000, 10000];
 const PRIMARY_SCENARIO = 'technicianAssigned';
 
 const sourceAt = (ref, path) => execFileSync('git', ['show', `${ref}:${path}`], { encoding: 'utf8' });
 const currentSource = path => readFileSync(path, 'utf8');
 
-function median(values) {
+function percentiles(values) {
   const ordered = [...values].sort((a, b) => a - b);
-  return Number(ordered[Math.floor(ordered.length / 2)].toFixed(3));
+  const at = q => Number(ordered[Math.ceil(ordered.length * q) - 1].toFixed(3));
+  return { medianMs: at(0.5), p95Ms: at(0.95) };
 }
 
-async function medianAsync(operationFactory) {
+async function measureAsync(operationFactory) {
   for (let i = 0; i < WARMUPS; i++) await operationFactory()();
   const times = [];
   for (let i = 0; i < MEASUREMENTS; i++) {
@@ -32,7 +33,7 @@ async function medianAsync(operationFactory) {
     await operation();
     times.push(performance.now() - start);
   }
-  return median(times);
+  return percentiles(times);
 }
 
 function loadFilterRows(source) {
@@ -205,7 +206,7 @@ async function verifyListRoute(beforeOperation, afterOperation) {
   return { idsAndOrder: true, total: true, page: true, pageSize: true, exactPayload: true };
 }
 
-function summarizeListSide(work, medianMs) {
+function summarizeListSide(work, timing) {
   return {
     rowsInspected: work.stats.ticketRowsInspected,
     logicalTicketPasses: work.stats.ticketPasses,
@@ -216,7 +217,7 @@ function summarizeListSide(work, medianMs) {
     peakRetainedForSort: work.stats.peakRetainedForSort,
     sortCalls: work.stats.sortCalls,
     tableReads: work.stats.tableReads,
-    medianMs,
+    ...timing,
   };
 }
 
@@ -266,16 +267,16 @@ async function benchmarkListDataset(count) {
 
   const timings = {
     home: {
-      before: await medianAsync(() => withListTables(tables, () => beforeHome(ctx))),
-      after: await medianAsync(() => withListTables(tables, () => afterHome(ctx))),
+      before: await measureAsync(() => withListTables(tables, () => beforeHome(ctx))),
+      after: await measureAsync(() => withListTables(tables, () => afterHome(ctx))),
     },
     pending: {
-      before: await medianAsync(() => withListTables(tables, () => beforeListHandler(pendingCtx))),
-      after: await medianAsync(() => withListTables(tables, () => afterListHandler(pendingCtx))),
+      before: await measureAsync(() => withListTables(tables, () => beforeListHandler(pendingCtx))),
+      after: await measureAsync(() => withListTables(tables, () => afterListHandler(pendingCtx))),
     },
     finalized: {
-      before: await medianAsync(() => withListTables(tables, () => beforeListHandler(finalizedCtx))),
-      after: await medianAsync(() => withListTables(tables, () => afterListHandler(finalizedCtx))),
+      before: await measureAsync(() => withListTables(tables, () => beforeListHandler(finalizedCtx))),
+      after: await measureAsync(() => withListTables(tables, () => afterListHandler(finalizedCtx))),
     },
   };
 
@@ -542,17 +543,17 @@ async function benchmarkDetailDataset(count) {
     assert.deepEqual(after.outcome, before.outcome);
     assert.equal(after.expensiveBaseEnrichmentCalls, 0);
     assert.equal(before.expensiveBaseEnrichmentCalls, 0);
-    const beforeMedian = await medianAsync(() => {
+    const beforeMedian = await measureAsync(() => {
       const h = detailHarness({ ...options, optimized: false });
       return () => h.get();
     });
-    const afterMedian = await medianAsync(() => {
+    const afterMedian = await measureAsync(() => {
       const h = detailHarness({ ...options, optimized: true });
       return () => h.get();
     });
     results[name] = {
-      before: { ...before, medianMs: beforeMedian },
-      after: { ...after, medianMs: afterMedian },
+      before: { ...before, ...beforeMedian },
+      after: { ...after, ...afterMedian },
     };
   }
   return { verification, ...results };
@@ -567,16 +568,16 @@ function printDataset(count, data) {
   for (const [label, key] of [['HOME', 'home'], ['PENDING', 'pending'], ['FINALIZED', 'finalized']]) {
     const route = data[key];
     console.log(`\n${label}`);
-    printSide('before', route.before, ['rowsInspected', 'logicalTicketPasses', 'logicalAssignmentPasses', 'retainedForSorting', 'elementsActuallySorted', 'sortCalls', 'medianMs']);
-    printSide('after', route.after, ['rowsInspected', 'logicalTicketPasses', 'logicalAssignmentPasses', 'retainedForSorting', 'elementsActuallySorted', 'sortCalls', 'medianMs']);
+    printSide('before', route.before, ['rowsInspected', 'logicalTicketPasses', 'logicalAssignmentPasses', 'retainedForSorting', 'elementsActuallySorted', 'sortCalls', 'medianMs', 'p95Ms']);
+    printSide('after', route.after, ['rowsInspected', 'logicalTicketPasses', 'logicalAssignmentPasses', 'retainedForSorting', 'elementsActuallySorted', 'sortCalls', 'medianMs', 'p95Ms']);
     if (route.totalMatches !== undefined) console.log(`total matches: ${route.totalMatches}`);
     if (key === 'home') console.log(`summary: pending=${route.pending} finished=${route.finished} latest=${route.latestIds.join(',')}`);
   }
   for (const name of ['canonicalAssigned', 'legacyAssigned']) {
     const detail = data.detail[name];
     console.log(`\nDETAIL ${name}`);
-    printSide('before', detail.before, ['reads', 'indexes', 'expensiveBaseEnrichmentCalls', 'medianMs']);
-    printSide('after', detail.after, ['reads', 'indexes', 'expensiveBaseEnrichmentCalls', 'medianMs']);
+    printSide('before', detail.before, ['reads', 'indexes', 'expensiveBaseEnrichmentCalls', 'medianMs', 'p95Ms']);
+    printSide('after', detail.after, ['reads', 'indexes', 'expensiveBaseEnrichmentCalls', 'medianMs', 'p95Ms']);
   }
 }
 
@@ -590,7 +591,7 @@ const report = {
     primaryMeasuredScenario: PRIMARY_SCENARIO,
     warmups: WARMUPS,
     measurements: MEASUREMENTS,
-    timing: 'Median of 7 measurements after 2 warmups. Fixture construction is excluded from timed detail requests.',
+    timing: 'p50 and p95 of 21 measurements after 2 warmups. Fixture construction is excluded from timed detail requests.',
   },
   datasets: {},
   note: 'Synthetic in-process benchmark. It validates exact behavior and relative work in fixtures; it does not measure Google latency, network latency, browser rendering, production RAM, or production speed.',
