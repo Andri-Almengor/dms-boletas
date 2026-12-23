@@ -28,7 +28,10 @@ function ticketStreamResult(row, ticket, ctx, kind = 'evidence') {
   if (!fileId) throw notFound(kind === 'signature' ? 'La firma no tiene un archivo asociado.' : 'La evidencia no tiene un archivo asociado.');
   const evidenceId = kind === 'signature' ? '' : clean(row.EvidenciaID);
   const mimeType = clean(row.MimeType || row.FirmaMimeType) || (kind === 'signature' ? 'image/png' : 'application/octet-stream');
+  const variant = kind === 'evidence' && !isVideo(row) && ctx.payload?.variant === 'thumbnail'
+    ? 'thumbnail' : 'original';
   return {
+    variant,
     mediaId: evidenceId || clean(ticket.BoletaUID),
     kind,
     fileId,
@@ -39,6 +42,7 @@ function ticketStreamResult(row, ticket, ctx, kind = 'evidence') {
       boletaUid: ticket.BoletaUID,
       evidenceId,
       kind,
+      variant,
       userId: ctx.user?.UsuarioID,
       sessionToken: ctx.sessionToken,
     }),

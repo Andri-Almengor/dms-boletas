@@ -89,7 +89,7 @@ export default function ImageViewer({
     }
 
     try {
-      const original = item.fullSource || (sourceLoader ? await sourceLoader(item, { force }) : await requestTicketProtectedSource({
+      const original = (!force && item.fullSource) || (sourceLoader ? await sourceLoader(item, { force }) : await requestTicketProtectedSource({
         boletaUid,
         evidenceId: item.evidenceId,
         fileId: item.fileId,

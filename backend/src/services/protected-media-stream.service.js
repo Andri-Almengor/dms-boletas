@@ -4,6 +4,7 @@ import { Readable } from 'node:stream';
 import { env } from '../config/env.js';
 import { AppError, badRequest } from '../core/errors.js';
 import { googleAuth } from '../infra/google.js';
+import { getDriveFile } from '../infra/drive.repository.js';
 import { recordDriveCall } from './performance-observability.service.js';
 
 const TOKEN_TTL_MS = 10 * 60 * 1000;
@@ -69,6 +70,7 @@ export function createProtectedMediaStreamUrl({
   sessionToken = '',
   disposition = 'inline',
   fileName = '',
+  variant = 'original',
 }) {
   const scopedTicket = clean(boletaUid);
   const scopedUser = clean(userId);
@@ -86,6 +88,7 @@ export function createProtectedMediaStreamUrl({
     boletaUid: scopedTicket,
     evidenceId: clean(evidenceId),
     kind: clean(kind) || 'evidence',
+    variant: kind === 'evidence' && variant === 'thumbnail' ? 'thumbnail' : 'original',
     userId: scopedUser,
     sessionHash: sessionFingerprint(scopedSession),
     disposition: clean(disposition).toLowerCase() === 'attachment' ? 'attachment' : 'inline',
@@ -120,7 +123,7 @@ function parseToken(token) {
   }
 
   const grant = grants.get(clean(payload.grantId));
-  const fields = ['fileId', 'mimeType', 'boletaUid', 'evidenceId', 'kind', 'userId', 'sessionHash', 'disposition', 'fileName'];
+  const fields = ['fileId', 'mimeType', 'boletaUid', 'evidenceId', 'kind', 'userId', 'sessionHash', 'disposition', 'fileName', 'variant'];
   if (!grant || fields.some((field) => clean(grant[field]) !== clean(payload[field])) || Number(grant.exp) !== Number(payload.exp)) {
     throw new AppError('MEDIA_GRANT_INVALID', 'La autorización temporal de la evidencia ya no está disponible.', 401);
   }
@@ -160,18 +163,72 @@ function driveMediaError(status) {
   return new AppError('DRIVE_MEDIA_ERROR', 'Google Drive no pudo entregar esta evidencia.', 502, { googleStatus: status });
 }
 
+// The link comes from Drive metadata, never from a client payload. Do not
+// send service-account credentials to arbitrary hosts or follow unchecked redirects.
+function trustedThumbnailUrl(value) {
+  try {
+    const url = new URL(value);
+    const host = url.hostname;
+    if (url.protocol === 'https:' && !url.username && !url.password && !url.port
+      && (/^lh\d+\.googleusercontent\.com$/.test(host) || host === 'drive.google.com')) return url;
+  } catch { /* non-URL or missing thumbnail */ }
+  throw new AppError('MEDIA_THUMBNAIL_UNAVAILABLE', 'No hay una miniatura disponible para esta imagen.', 404);
+}
+
+async function fetchDriveThumbnail(media, bearer, signal) {
+  let metadata;
+  try {
+    metadata = await getDriveFile(media.fileId);
+  } catch (error) {
+    throw driveMediaError(Number(error?.response?.status || error?.code) || 502);
+  }
+  signal.throwIfAborted();
+  if (metadata.trashed || !clean(metadata.mimeType).startsWith('image/') || !metadata.thumbnailLink) {
+    throw new AppError('MEDIA_THUMBNAIL_UNAVAILABLE', 'No hay una miniatura disponible para esta imagen.', 404);
+  }
+  let url = trustedThumbnailUrl(metadata.thumbnailLink);
+  for (let redirects = 0; redirects < 3; redirects += 1) {
+    const upstream = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${bearer}` },
+      redirect: 'manual',
+      signal,
+    });
+    if ([301, 302, 303, 307, 308].includes(upstream.status)) {
+      const location = upstream.headers.get('location');
+      await upstream.body?.cancel();
+      if (!location) break;
+      url = trustedThumbnailUrl(new URL(location, url));
+      continue;
+    }
+    if (!upstream.ok) {
+      await upstream.body?.cancel();
+      throw driveMediaError(upstream.status);
+    }
+    if (!/^image\/(jpeg|png|webp|gif|avif)(;|$)/i.test(upstream.headers.get('content-type') || '')) {
+      await upstream.body?.cancel();
+      break;
+    }
+    return upstream;
+  }
+  throw new AppError('MEDIA_THUMBNAIL_UNAVAILABLE', 'No hay una miniatura disponible para esta imagen.', 404);
+}
+
 export async function streamProtectedMedia(req, res, next) {
   let abortController;
   try {
     const media = parseToken(req.query?.token);
-    const bearer = await accessToken();
     abortController = new AbortController();
-    const range = clean(req.get('range'));
+    res.once('close', () => abortController?.abort());
+    const bearer = await accessToken();
+    abortController.signal.throwIfAborted();
+    const thumbnail = media.variant === 'thumbnail';
+    const range = thumbnail ? '' : clean(req.get('range'));
     const url = `${DRIVE_MEDIA_PREFIX}${encodeURIComponent(media.fileId)}?alt=media&supportsAllDrives=true`;
     const driveStartedAt = performance.now();
     let upstream;
     try {
-      upstream = await fetch(url, {
+      upstream = thumbnail ? await fetchDriveThumbnail(media, bearer, abortController.signal) : await fetch(url, {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${bearer}`,
@@ -187,7 +244,7 @@ export async function streamProtectedMedia(req, res, next) {
 
     res.status(upstream.status === 206 ? 206 : 200);
     res.setHeader('Content-Type', upstream.headers.get('content-type') || media.mimeType);
-    res.setHeader('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes');
+    if (!thumbnail) res.setHeader('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes');
     res.setHeader('Cache-Control', 'private, no-store');
     const disposition = media.disposition === 'attachment' ? 'attachment' : 'inline';
     const safeName = clean(media.fileName).replace(/[\r\n"\\]/g, '_').slice(0, 180);
@@ -205,7 +262,6 @@ export async function streamProtectedMedia(req, res, next) {
     }
 
     const stream = Readable.fromWeb(upstream.body);
-    res.once('close', () => abortController?.abort());
     stream.on('error', (error) => {
       if (error?.name === 'AbortError') return;
       if (!res.headersSent) next(error);

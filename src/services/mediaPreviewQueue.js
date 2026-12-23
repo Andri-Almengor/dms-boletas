@@ -31,6 +31,9 @@ function cancelIfUnused(entry) {
     if (entries.get(entry.key) === entry) entries.delete(entry.key);
     return;
   }
+  // A new visible subscriber must not join an already-aborted task while its
+  // promise is still unwinding. Its finally block only removes its own entry.
+  if (entries.get(entry.key) === entry) entries.delete(entry.key);
   entry.controller.abort();
 }
 
