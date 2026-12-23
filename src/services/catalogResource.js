@@ -1,3 +1,4 @@
+import { canCacheRead, readCacheRevision } from '../api';
 import {
   isNetworkError,
   normalizeItems,
@@ -5,11 +6,13 @@ import {
   requestAvailable,
 } from './moduleApi';
 import { crudSyncResourceForRoutes } from './crudSyncDomain';
-import { requestSynchronizedCollection } from './syncManager';
+import { readSyncIdentity, requestSynchronizedCollection } from './syncManager';
 import { stableCatalogPayload } from '../utils/catalogCollection';
 
 const DEFAULT_CATALOG_TTL_MS = 5 * 60_000;
 const catalogCache = new Map();
+const MAX_CATALOG_ENTRIES = 32;
+let revision = 0;
 
 function abortError() {
   const error = new Error('La solicitud fue cancelada.');
@@ -74,27 +77,12 @@ function normalizedCatalogResponse(response, payload = {}) {
   };
 }
 
-function readSyncIdentity(sessionToken) {
-  if (!sessionToken || typeof localStorage === 'undefined') return null;
-  try {
-    const stored = JSON.parse(localStorage.getItem('dms_session') || '{}');
-    if (!stored?.sessionToken || stored.sessionToken !== sessionToken) return null;
-    const userId = String(stored?.user?.UsuarioID || stored?.user?.id || '').trim();
-    if (!userId) return null;
-    return {
-      userId,
-      permissions: Array.isArray(stored.permissions) ? stored.permissions : [],
-    };
-  } catch {
-    return null;
-  }
-}
-
 export function catalogRequestKey({ routes, payload = {}, sessionToken = '' }) {
   return `${String(sessionToken || '')}::${routeKey(routes)}::${stableCatalogPayload(payload)}`;
 }
 
 export function clearCatalogResourceCache(predicate = null) {
+  revision++;
   if (typeof predicate !== 'function') {
     catalogCache.clear();
     return;
@@ -113,18 +101,22 @@ export async function loadCatalogResource({
   ttlMs = DEFAULT_CATALOG_TTL_MS,
 }) {
   if (signal?.aborted) throw abortError();
-  const key = catalogRequestKey({ routes, payload, sessionToken });
-  const cached = catalogCache.get(key);
   const resource = crudSyncResourceForRoutes(routes);
   const syncIdentity = resource ? readSyncIdentity(sessionToken) : null;
 
+  const access = readCacheRevision();
+  const generation = revision;
+  const candidates = Array.isArray(routes) ? routes : [routes];
+  const useMemory = !syncIdentity && candidates.every(route => canCacheRead(route, payload, sessionToken));
+  const key = useMemory ? catalogRequestKey({ routes, payload, sessionToken }) : null;
+  const cached = key && catalogCache.get(key);
   // The in-memory TTL remains for resources that are not yet incremental.
   // Incremental client/catalog resources always consult syncManager so their
   // persistent IndexedDB snapshot can receive remote deltas before the TTL
   // would otherwise expire.
-  if (!syncIdentity && !force && cached && Date.now() - cached.at < ttlMs) return cached.value;
+  if (!force && cached && cached.access === access && Date.now() - cached.at < ttlMs) return cached.value;
 
-  const options = signal ? { signal } : {};
+  const options = { signal };
   let response;
   try {
     response = syncIdentity
@@ -150,6 +142,11 @@ export async function loadCatalogResource({
   if (signal?.aborted) throw abortError();
 
   const value = normalizedCatalogResponse(response, payload);
-  catalogCache.set(key, { at: Date.now(), value, routes, payload });
+  if (access !== readCacheRevision()) throw abortError();
+  if (key && generation === revision) {
+    catalogCache.delete(key);
+    catalogCache.set(key, { at: Date.now(), value, routes, payload, access });
+    if (catalogCache.size > MAX_CATALOG_ENTRIES) catalogCache.delete(catalogCache.keys().next().value);
+  }
   return value;
 }

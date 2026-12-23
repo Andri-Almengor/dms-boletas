@@ -3,9 +3,14 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import { buildTicketMetrics } from '../backend/src/services/ticket-metrics-query.service.js';
-import { filterRows as afterFilter } from '../backend/src/infra/postgres.repository.queries.js';
 import { createServer } from 'vite';
 import { indexCatalogById } from '../src/utils/catalogCollection.js';
+
+// Only import the pure in-memory filter. The repository's env module also
+// validates DB configuration at import time, even though no pool is used.
+process.env.NODE_ENV = 'test';
+process.env.TEST_DATABASE_URL = 'postgresql://127.0.0.1:1/benchmark_unused_test';
+const { filterRows: afterFilter } = await import('../backend/src/infra/postgres.repository.queries.js');
 
 const base = process.env.PERF_BASE_SHA || 'e8bd6bf52b0d7d50515e5a6703fb65bcb41faa9d';
 const previousSource = path => execFileSync('git', ['show', `${base}:${path}`], { encoding: 'utf8' });

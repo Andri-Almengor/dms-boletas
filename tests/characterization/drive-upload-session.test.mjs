@@ -26,7 +26,7 @@ for (const error of errors) {
       useEffect: (fn) => effects.push(fn),
       localStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) },
       apiRequest: async () => { throw error; }, isAuthenticationError,
-      clearSyncSecurityBlock: async () => {}, hasImpliedOperationalClientPermission: () => false,
+      clearReadCache: () => {}, clearSyncSecurityBlock: async () => {}, hasImpliedOperationalClientPermission: () => false,
     };
     globalThis.__driveAuthFixture = fixture;
     const source = readFileSync(new URL('../../src/context/AuthContext.jsx', import.meta.url), 'utf8').replace(/import[^;]+;\n/g, '');

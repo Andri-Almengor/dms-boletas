@@ -20,6 +20,8 @@ test('el runtime offline incluye Más y las rutas de mantenimiento antes de visi
   assert.match(bundle, /MaintenanceListPage/);
   assert.match(bundle, /MaintenanceDetailPage/);
   assert.match(bundle, /MaintenanceFormPage/);
+  assert.match(bundle, /import OfflineDeviceEditorSession from .*maintenanceOfflineDeviceEditor/);
+  assert.match(bundle, /MaintenanceFormPage,\s*OfflineDeviceEditorSession,/);
   assert.match(bundle, /styles\/routes\/maintenance\.js/);
   assert.match(bundle, /styles\/routes\/more\.js/);
   assert.match(bundle, /styles\/routes\/offline\.js/);

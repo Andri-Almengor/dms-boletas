@@ -1,6 +1,6 @@
 import { isAuthenticationError } from '../services/requestErrors';
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { apiRequest } from '../api';
+import { apiRequest, clearReadCache } from '../api';
 import { hasImpliedOperationalClientPermission } from '../config/formInlineCreationPolicy';
 import { clearSyncSecurityBlock } from '../services/syncManager';
 
@@ -45,6 +45,11 @@ function effectivePermission(permissions, code) {
 
 async function acceptAuthoritativeSession(sessionToken, data, setters = {}) {
   const nextPermissions = data.permissions || [];
+  const previous = readStoredSession();
+  if (previous.sessionToken !== sessionToken || previous.user?.UsuarioID !== data.user?.UsuarioID
+    || JSON.stringify([...previous.permissions].sort()) !== JSON.stringify([...nextPermissions].sort())) {
+    clearReadCache();
+  }
   await clearSyncSecurityBlock(data.user?.UsuarioID, nextPermissions).catch(() => {});
   setters.setUser?.(data.user);
   setters.setPermissions?.(nextPermissions);
@@ -61,6 +66,7 @@ export function AuthProvider({ children }) {
   const [securityRevision, setSecurityRevision] = useState(0);
 
   function clearSession() {
+    clearReadCache();
     try { localStorage.removeItem(STORAGE_KEY); } catch { /* La sesión en memoria también se limpia. */ }
     setSessionToken('');
     setUser(null);
@@ -114,6 +120,7 @@ export function AuthProvider({ children }) {
     let active = true;
     let controller = null;
     const onSecurityInvalidated = () => {
+      clearReadCache();
       controller?.abort();
       controller = new AbortController();
       apiRequest('auth.me', {}, sessionToken, { signal: controller.signal })

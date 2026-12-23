@@ -133,3 +133,30 @@ El arranque importa maintenanceRoutes, operationalRoutes, operationalCreateRoute
 | PWA, Más y recuperación | offlineStoreCore, claves de scope, commits atómicos, guardas de actualización y cola. | Revisar bloqueo de actualización durante edición. Mantener restauración sin recarga manual. |
 
 Se inspeccionaron entradas de rutas, lazy imports, servicios y tests. En el perfil simulado de 15 destinos × 7 anchos × 2 temas no hubo desborde horizontal de documento. Es una prueba de geometría con fuentes externas bloqueadas, no certifica iconos, legibilidad ni accesibilidad. El estado de error de métricas no valida su contenido. Faltan mediciones repetidas de navegación y retorno de cada pantalla, render con conexión lenta, tamaños de medios y formularios completos, arranque frío de Render, dispositivos reales, iOS/PWA, teclado virtual, lector de pantalla y métricas de campo. No se infieren LCP, INP, CLS ni latencias de producción de estos benchmarks. Etapas 1 a 17 sujetas a verificación separada.
+
+## Etapa 1. Lecturas compartidas y arranque
+
+| Medición | Base | Cambio |
+|---|---:|---:|
+| 21 pares de clients.list, solicitudes | 42 | 21 |
+| JSON de respuesta acumulado, bytes | 89.166 | 44.583 |
+| Pares en memoria, p50 / p95 ms | 0,247 / 0,604 | 0,170 / 0,453 |
+| Revisitas, p50 / p95 ms | 0,012 / 0,021 | 0,009 / 0,031 |
+| auth.me al ingresar con sesión | 2 | 1 |
+| Entrada JS y CSS, gzip Node en bytes | 189.793 | 150.489 |
+| Entrada JS y CSS, Brotli en bytes | 154.496 | 123.138 |
+| Inicio → Pendientes, p50 / p95 ms | 47,1 / 64,5 | 32,6 / 48,2 |
+| Pendientes → Inicio, p50 / p95 ms | 35,6 / 58,9 | 34,0 / 36,5 |
+| Acciones en el recorrido caliente, p50 / p95 | 3 / 3 | 3 / 3 |
+
+Contar archivos src y href de assets del HTML, comprimir cada uno con zlib.gzipSync y brotliCompressSync. La entrada baja al dividir el editor. El total JS gzip de todos los chunks pasó de 491.121 a 502.630 bytes en la medición intermedia, por los nuevos límites entre módulos y los controles de lectura. Los tiempos de navegador corresponden al build intermedio con el editor separado. Misma sesión y entorno de la matriz, una boleta sintética, dos vueltas de calentamiento y 21 medidas en cada compilación. Activar cada enlace inferior con click(), esperar la primera .ticket-card en .ticket-list-page o .page--home y el siguiente animation frame. Esperar 180 ms entre vueltas. Persisten tres sondeos de delta en el fixture. Otra corrida con esperas externas de Playwright dio p95 de 199 ms en Pendientes. El reloj de automatización y la carga del host varían, no se atribuye una aceleración general a esta muestra.
+
+### Cambios y garantías
+
+- api.js y moduleApi.js comparten la política de caché. Cada suscriptor puede retirarse y el último cancela la red. Una respuesta anterior no retira una nueva petición. Identidad por token en RAM, revisión, alias comprobado y argumentos ordenados. Las escrituras invalidan familias relacionadas al empezar y al confirmar. Un bloque intermedio no confirma evidencia. La caché corta conserva TTL, 120 entradas y un límite agregado de 4.194.304 unidades UTF-16 de respuesta, no una estimación del heap.
+- AuthContext invalida la RAM al cambiar acceso, salir o recibir la señal de seguridad. syncManager evita repetir 401/403, validación y abortos con otra lectura. Se conserva la compatibilidad con servidores sin sync.delta. No se comparte auth.me, no-store, bóveda, medios, IA, firma o enlaces públicos. Las operaciones de prueba, respaldo y actualización de config.get se distinguen del GET. No se hicieron envíos.
+- catalogResource conserva hasta 32 entradas sin duplicar snapshots incrementales. offlineStore y offlineStoreCore usan rangos de claves en las actualizaciones de moduleApi, maintenanceFinalization y ticketVisitOfflineSync. Se incluyen claves anteriores de sesión y el ámbito confirmado por syncManager. Se mantienen la versión 3, cola, borradores, escritura durable, cursor, generación y commits atómicos. No se adelanta la confirmación de persistencia ni se precargan catálogos adicionales.
+- maintenanceRoutes conserva los aliases de informes sin sobrescribir el registro completo ni perder signatureReset. AppShell recibe el evento de maintenanceDeviceCreatedFeedback. El editor conserva el portal sobre body, usa la sesión principal y se incluye en OfflineMaintenanceRouteBundle al activar modo offline. En Chromium se abrió desde el evento con una instantánea sintética. No se guardó información real.
+- Se ampliaron las pruebas de data-client, sync-cache-transaction y offline-maintenance-navigation. Se actualizaron contratos de fuente que exigían la antigua bifurcación sin signal, una segunda raíz React y la llamada a cola sin contexto. Las pruebas de sesión simulan ahora la invalidación y comprueban el cierre por 401. Se conservan modo y horario de finalización.
+
+Límites pendientes para resiliencia: la cola histórica no identifica de forma uniforme al propietario de cada operación. Los rangos de respuesta no sustituyen una prueba de cierre y cambio de usuario con operaciones antiguas pendientes. No se modificó su formato, no se migraron claves ni se eliminó trabajo local. Falta comprobar el ciclo completo de PWA instalada sin red.

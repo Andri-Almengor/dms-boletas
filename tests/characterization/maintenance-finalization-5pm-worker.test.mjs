@@ -118,7 +118,7 @@ test('la interfaz permite escoger finalizar ahora o programar para las 5 antes d
   assert.match(center, /Programar para las 5:00 p\. m\./);
   assert.match(center, /canScheduleForFiveToday/);
   assert.match(service, /mode = MAINTENANCE_FINALIZATION_MODES\.AUTO/);
-  assert.match(service, /queueFinalization\(id, \{ retry, mode \}\)/);
+  assert.match(service, /queueFinalization\(id, \{ sessionToken, retry, mode \}\)/);
 });
 
 test('la interfaz distingue finalización programada y permite cancelarla antes de iniciar', () => {

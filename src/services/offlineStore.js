@@ -201,10 +201,17 @@ export async function readCachedResponse(key, maxAgeMs) {
   return cached === null ? null : hydrateCachedMedia(cached);
 }
 
-export async function updateCachedResponses(predicate, updater) {
+export async function updateCachedResponses(predicate, updater, context) {
   if (!isOfflineModeEnabled()) return 0;
   const core = await loadCore();
-  return core.updateCachedResponses(predicate, updater);
+  if (!context) return 0;
+  const { sessionToken, resource, entityId } = context;
+  if (!sessionToken) return 0;
+  const { activeCacheScope } = await import('./syncManager');
+  const scope = await activeCacheScope(sessionToken, resource, entityId);
+  const scopes = new Set([sessionScope(sessionToken)]);
+  if (scope) scopes.add(scope);
+  return core.updateCachedResponses(predicate, updater, scopes);
 }
 
 export async function listQueuedOperations() {

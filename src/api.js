@@ -24,7 +24,9 @@ const TRANSIENT_BACKEND_STATUSES = new Set([502, 503, 504]);
 const TRANSIENT_RETRY_DELAYS_MS = [700, 1500, 2800];
 const pendingReads = new Map();
 const recentReads = new Map();
-let writeEpoch = 0;
+// Limit retained response text (UTF-16 code units), in addition to entry count.
+const MAX_READ_CHARS = 4 * 1024 * 1024;
+let accessRevision = 0;
 let clientMutationRevision = Date.now() * 1000;
 
 export const API_URL = String(
@@ -58,6 +60,22 @@ function isReadRoute(route) {
     || value.endsWith('.list')
     || value.endsWith('.get')
     || value.endsWith('.config');
+}
+
+// Keep the transport's retry classification independent of the storage policy.
+function isConfigOperation(route, payload) {
+  return /^(app\.)?config\.get$/i.test(route)
+    && String(payload?.operation || payload?.operacion || 'GET').trim().toUpperCase() !== 'GET';
+}
+
+export function readCacheRevision() {
+  return accessRevision;
+}
+
+export function canCacheRead(route, payload, sessionToken, options = {}) {
+  if (!sessionToken || options.cache === 'no-store' || !isReadRoute(route) || isConfigOperation(route, payload)) return false;
+  if (/^(auth|sync|passwordVault|credenciales|assistant|asistente|ai|gemini)\.|\.(media|public|publica|clientLink|enlace|signature|firma)\./i.test(route)) return false;
+  return !Object.keys(payload || {}).some(key => /token|password|secret|signedUrl|grant/i.test(key));
 }
 
 function isMediaUploadRoute(route) {
@@ -98,18 +116,29 @@ function preparePayload(route, payload) {
 }
 
 function stableValue(value) {
+  if (typeof value?.toJSON === 'function') return stableValue(value.toJSON());
   if (Array.isArray(value)) return value.map(stableValue);
   if (value && typeof value === 'object') {
     return Object.keys(value).sort().reduce((result, key) => {
       result[key] = stableValue(value[key]);
       return result;
-    }, {});
+    }, Object.create(null));
   }
   return value;
 }
 
+// Only exact aliases registered to the same backend handler and permission.
+// Never merge operational/admin lists or alias fallbacks that change semantics.
+const READ_ALIASES = new Map([
+  ['tickets.list', 'boletas.list'], ['tickets.get', 'boletas.get'],
+  ['mantenimientos.list', 'maintenance.list'], ['mantenimientos.get', 'maintenance.get'],
+  ['clientes.list', 'clients.list'], ['clientes.get', 'clients.get'],
+  ['agendas.list', 'agenda.list'], ['agendas.get', 'agenda.get'],
+  ['app.config.get', 'config.get'],
+]);
+
 function requestKey(route, payload, sessionToken) {
-  return `${String(route)}|${String(sessionToken)}|${JSON.stringify(stableValue(payload || {}))}`;
+  return JSON.stringify([accessRevision, sessionToken, READ_ALIASES.get(route) || route, stableValue(payload || {})]);
 }
 
 function wait(milliseconds, signal) {
@@ -214,7 +243,7 @@ function mutationCanReplayAfterUnknown(route, payload = {}) {
   return false;
 }
 
-async function performRequest(route, payload, sessionToken, { signal } = {}) {
+async function performRequest(route, payload, sessionToken, { signal, entry } = {}) {
   if (!API_URL) throw new Error('Falta configurar VITE_API_URL.');
   throwIfAborted(signal);
   const requestPayload = preparePayload(route, payload || {});
@@ -244,6 +273,7 @@ async function performRequest(route, payload, sessionToken, { signal } = {}) {
   if (response.ok || appRequestId) markBackendReady();
 
   const responseText = await response.text();
+  if (entry) entry.chars = responseText.length;
   let result;
   try {
     result = responseText ? JSON.parse(responseText) : null;
@@ -276,27 +306,27 @@ function isAssistantStatusLookup(route, payload = {}) {
     && String(payload?.assistantAction || '').trim().toLowerCase() === 'operation.status';
 }
 
-function performRequestWithRetry(route, payload, sessionToken, { signal } = {}) {
+function performRequestWithRetry(route, payload, sessionToken, { signal, entry } = {}) {
   // operation.status es una lectura idempotente de PostgreSQL: responde aun
   // cuando Gemini esté ocupado, sin usar el presupuesto de un chat de 240 s.
   const timeout = isAssistantStatusLookup(route, payload) ? 90_000 : requestTimeoutMs(route);
   return withRequestDeadline(route, signal,
-    (deadlineSignal) => retryRequest(route, payload, sessionToken, deadlineSignal), timeout);
+    (deadlineSignal) => retryRequest(route, payload, sessionToken, deadlineSignal, entry), timeout);
 }
 
-async function retryRequest(route, payload, sessionToken, signal) {
+async function retryRequest(route, payload, sessionToken, signal, entry) {
   throwIfAborted(signal);
   if (typeof navigator !== 'undefined' && navigator.onLine === false && !isOfflineModeEnabled()) {
     throw onlineRequiredError();
   }
 
-  const read = isReadRoute(route);
+  const read = isReadRoute(route) && !isConfigOperation(route, payload);
   const replaySafeAi = isReplaySafeAiRoute(route);
   const retrySafe = read || replaySafeAi || isAssistantStatusLookup(route, payload);
   let lastError;
   for (let attempt = 0; attempt <= TRANSIENT_RETRY_DELAYS_MS.length; attempt += 1) {
     try {
-      return await performRequest(route, payload, sessionToken, { signal });
+      return await performRequest(route, payload, sessionToken, { signal, entry });
     } catch (error) {
       if (isAbortError(error)) throw error;
       lastError = error;
@@ -353,35 +383,50 @@ async function retryRequest(route, payload, sessionToken, signal) {
 
 function writeFamilies(route) {
   const value = String(route || '').toLowerCase();
-  if (/(maintenance|mantenimientos)/.test(value)) return ['maintenance', 'mantenimientos', 'metricas.mantenimientos', 'metrics.maintenance', 'assistant', 'asistente'];
-  if (/(boletas|tickets)/.test(value)) return ['boletas', 'tickets', 'metricas.boletas', 'metrics.tickets', 'survey', 'encuesta', 'assistant', 'asistente'];
-  if (/(clients|clientes|ubicaciones|contacts|contactos)/.test(value)) return ['clients', 'clientes', 'ubicaciones', 'contacts', 'contactos', 'maintenance', 'mantenimientos', 'boletas', 'tickets', 'assistant', 'asistente'];
+  if (/^(agenda|agendas)\./.test(value)) return ['agenda', 'boletas', 'tickets', 'assistant', 'asistente'];
+  if (/^inventory\./.test(value)) return ['inventory', 'maintenance', 'mantenimientos'];
+  if (/(maintenance|mantenimientos)/.test(value)) return ['inventory', 'tickets', 'boletas', 'maintenance', 'mantenimientos', 'metricas.mantenimientos', 'metrics.maintenance', 'assistant', 'asistente'];
+  if (/(boletas|tickets)/.test(value)) return ['agenda', 'inventory', 'boletas', 'tickets', 'metricas.boletas', 'metrics.tickets', 'survey', 'encuesta', 'assistant', 'asistente'];
+  if (/(clients|clientes|clientlocations|equipmentlocations|ubicaciones|contacts|contactos)/.test(value)) return ['agenda', 'inventory', 'clientlocations', 'equipmentlocations', 'clients', 'clientes', 'ubicaciones', 'contacts', 'contactos', 'maintenance', 'mantenimientos', 'boletas', 'tickets', 'assistant', 'asistente'];
   if (/(catalog|categor|deviceTypes|tiposDispositivo|manufacturers|fabricantes|models|modelos|failureTypes|tiposFalla)/i.test(value)) return ['catalog', 'categor', 'devicetypes', 'tiposdispositivo', 'manufacturers', 'fabricantes', 'models', 'modelos', 'failuretypes', 'tiposfalla', 'maintenance', 'mantenimientos', 'assistant', 'asistente'];
   if (/(knowledge|conocimiento|tutorial)/.test(value)) return ['knowledge', 'conocimiento', 'tutorial', 'assistant', 'asistente'];
   if (/(users|usuarios|roles|permissions|permisos|auth)/.test(value)) return ['*'];
   return [value.split('.')[0]];
 }
 
+export function clearReadCache() {
+  accessRevision++;
+  recentReads.clear();
+  for (const entry of pendingReads.values()) entry.controller.abort();
+  pendingReads.clear();
+}
+
 function invalidateRelatedReads(route) {
   const families = writeFamilies(route);
-  if (families.includes('*')) {
-    recentReads.clear();
-    return;
-  }
-  for (const [key, entry] of recentReads.entries()) {
-    const readRoute = String(entry.route || key).toLowerCase();
-    if (families.some((family) => family && readRoute.includes(family))) recentReads.delete(key);
+  if (families.includes('*')) return clearReadCache();
+  for (const cache of [recentReads, pendingReads]) {
+    for (const [key, entry] of cache) {
+      const name = entry.route.toLowerCase();
+      if (families.some(family => family && name.includes(family))) {
+        cache.delete(key);
+        entry.controller?.abort();
+      }
+    }
   }
 }
 
-function pruneRecentReads(now = Date.now()) {
-  for (const [key, entry] of recentReads.entries()) {
-    if (Number(entry.staleUntil || 0) <= now) recentReads.delete(key);
+function pruneRecentReads(now) {
+  let chars = 0;
+  // Map insertion order is LRU. Hits move to the end.
+  for (const [key, entry] of recentReads) {
+    if (entry.staleUntil <= now) recentReads.delete(key);
+    else chars += entry.chars;
   }
-  if (recentReads.size <= MAX_RECENT_READS) return;
-  const oldest = [...recentReads.entries()]
-    .sort((left, right) => Number(left[1].lastAccess || 0) - Number(right[1].lastAccess || 0));
-  oldest.slice(0, recentReads.size - MAX_RECENT_READS).forEach(([key]) => recentReads.delete(key));
+  for (const [key, entry] of recentReads) {
+    if (recentReads.size <= MAX_RECENT_READS && chars <= MAX_READ_CHARS) break;
+    recentReads.delete(key);
+    chars -= entry.chars;
+  }
 }
 
 function notifyWriteComplete(route, payload, data) {
@@ -417,26 +462,29 @@ function notifyDegradedMode(route, error) {
   }
 }
 
-async function executeRead(route, payload, sessionToken, key, requestEpoch, signal) {
+async function executeRead(route, payload, sessionToken, key, entry) {
+  const { signal } = entry.controller;
   try {
-    const data = await performRequestWithRetry(route, payload, sessionToken, { signal });
-    if (requestEpoch === writeEpoch) {
+    const data = await performRequestWithRetry(route, payload, sessionToken, { signal, entry });
+    throwIfAborted(signal);
+    if (pendingReads.get(key) !== entry) throw createAbortError();
+    if (entry.chars <= MAX_READ_CHARS) {
       const savedAt = Date.now();
       recentReads.set(key, {
         route,
         data,
         expiresAt: savedAt + READ_CACHE_MS,
         staleUntil: savedAt + READ_STALE_MS,
-        lastAccess: savedAt,
+        chars: entry.chars,
       });
       pruneRecentReads(savedAt);
     }
     return data;
   } catch (error) {
     if (isAbortError(error)) throw error;
+    throwIfAborted(signal);
     const stale = recentReads.get(key);
-    if (isSheetsQuotaError(error) && stale && stale.staleUntil > Date.now()) {
-      stale.lastAccess = Date.now();
+    if (pendingReads.get(key) === entry && isSheetsQuotaError(error) && stale && stale.staleUntil > Date.now()) {
       notifyDegradedMode(route, error);
       return stale.data;
     }
@@ -444,13 +492,57 @@ async function executeRead(route, payload, sessionToken, key, requestEpoch, sign
   }
 }
 
+// As in mediaPreviewQueue, each caller owns a subscription. The last
+// cancellation detaches the entry synchronously, before React can remount.
+function subscribeRead(key, entry, signal) {
+  entry.consumers++;
+  return new Promise((resolve, reject) => {
+    let done = false;
+    function finish(settle, value) {
+      if (done) return;
+      done = true;
+      signal?.removeEventListener('abort', abort);
+      entry.consumers--;
+      settle(value);
+    }
+    function abort() {
+      finish(reject, signal.reason || createAbortError());
+      if (!entry.consumers && pendingReads.get(key) === entry) {
+        pendingReads.delete(key);
+        entry.controller.abort();
+      }
+    }
+    signal?.addEventListener('abort', abort, { once: true });
+    entry.promise.then(value => finish(resolve, value), error => finish(reject, error));
+    if (signal?.aborted) abort();
+  });
+}
+
 export async function apiRequest(route, payload = {}, sessionToken = '', options = {}) {
+  try {
+    return await request(route, payload, sessionToken, options);
+  } catch (error) {
+    if (error?.status === 401 || error?.status === 403) clearReadCache();
+    throw error;
+  }
+}
+
+async function request(route, payload, sessionToken, options) {
   const signal = options?.signal;
   throwIfAborted(signal);
 
   // Cursor probes and authoritative snapshots must never use the short/stale
   // response cache: its content could predate the cursor captured by sync.
-  if (String(route).toLowerCase() === 'sync.delta' || (isReadRoute(route) && options.cache === 'no-store')) {
+  if (isConfigOperation(route, payload)) {
+    // config.get also carries explicit SAVE, TEST and BACKUP commands.
+    // Preserve its envelope and never coalesce or replay those operations.
+    try {
+      return await performRequestWithRetry(route, payload, sessionToken, { signal });
+    } finally {
+      invalidateRelatedReads('config.update');
+    }
+  }
+  if (isReadRoute(route) && !canCacheRead(route, payload, sessionToken, options)) {
     return performRequestWithRetry(route, payload, sessionToken, { signal });
   }
 
@@ -470,9 +562,11 @@ export async function apiRequest(route, payload = {}, sessionToken = '', options
   if (!isReadRoute(route)) {
     const releaseMedia = isMediaUploadRoute(route) ? beginMediaUpload() : null;
     try {
-      writeEpoch += 1;
-      invalidateRelatedReads(route);
+      const chunk = /^(?:boletas\.evidence\.large\.chunk|tickets\.evidence\.large\.chunk|maintenance\.images\.large\.chunk|mantenimientos\.imagenes\.grande\.bloque)$/.test(route);
+      if (!chunk) invalidateRelatedReads(route);
       const data = await performRequestWithRetry(route, payload, sessionToken, { signal });
+      // Reads started during a mutation cannot populate the next generation.
+      if (!chunk || data?.complete !== false) invalidateRelatedReads(route);
       notifyWriteComplete(route, payload, data);
       return data;
     } finally {
@@ -480,27 +574,20 @@ export async function apiRequest(route, payload = {}, sessionToken = '', options
     }
   }
 
-  if (String(route).toLowerCase() === 'auth.me') return performRequestWithRetry(route, payload, sessionToken, { signal });
-
-  const now = Date.now();
-  pruneRecentReads(now);
   const key = requestKey(route, payload, sessionToken);
   const cached = recentReads.get(key);
-  if (cached && cached.expiresAt > now) {
-    cached.lastAccess = now;
+  if (cached && cached.expiresAt > Date.now()) {
+    recentReads.delete(key);
+    recentReads.set(key, cached);
     return cached.data;
   }
-  if (cached && cached.staleUntil <= now) recentReads.delete(key);
-
-  // Las lecturas sin señal comparten una única petición. Las lecturas cancelables
-  // conservan su propio fetch para que AbortController pueda detener la red real.
-  if (!signal && pendingReads.has(key)) return pendingReads.get(key);
-
-  const requestEpoch = writeEpoch;
-  const request = executeRead(route, payload, sessionToken, key, requestEpoch, signal);
-  if (signal) return request;
-
-  const sharedRequest = request.finally(() => pendingReads.delete(key));
-  pendingReads.set(key, sharedRequest);
-  return sharedRequest;
+  let entry = pendingReads.get(key);
+  if (!entry) {
+    entry = { route, consumers: 0, controller: new AbortController() };
+    pendingReads.set(key, entry);
+    entry.promise = executeRead(route, payload, sessionToken, key, entry).finally(() => {
+      if (pendingReads.get(key) === entry) pendingReads.delete(key);
+    });
+  }
+  return subscribeRead(key, entry, signal);
 }

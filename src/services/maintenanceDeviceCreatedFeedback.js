@@ -1,7 +1,7 @@
 const GROUP_SELECTOR = '.maintenance-location-work-group';
 const FEEDBACK_CLASS = 'maintenance-location-device-created-feedback';
 const OFFLINE_PREVIEW_CLASS = 'maintenance-offline-device-preview';
-const OFFLINE_DEVICE_EDITOR_EVENT = 'dms-open-offline-maintenance-device';
+export const OFFLINE_DEVICE_EDITOR_EVENT = 'dms-open-offline-maintenance-device';
 const MAX_FIND_ATTEMPTS = 30;
 const MAX_PREVIEW_ATTEMPTS = 20;
 const FIND_DELAY_MS = 100;

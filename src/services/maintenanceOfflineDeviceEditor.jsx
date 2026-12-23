@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { createRoot } from 'react-dom/client';
-import { AuthProvider, useAuth } from '../AuthContext';
+import { createPortal } from 'react-dom';
+import { useAuth } from '../AuthContext';
 import MaintenanceDeviceEditor from '../components/maintenance/MaintenanceDeviceEditor';
 import ProcessingOverlay from '../components/feedback/ProcessingOverlay';
 import { MaintenanceCountsProvider } from '../context/MaintenanceCountsContext';
@@ -8,9 +8,6 @@ import { parseMaintenanceCounts } from '../config/dynamicMaintenanceTypes';
 import { mapMaintenanceDevice } from '../pages/maintenance/maintenanceFormData';
 import { persistMaintenanceDevice } from './maintenanceDevicePersistence';
 import { MODULE_ROUTES, pick, requestAvailable } from './moduleApi';
-
-export const OFFLINE_DEVICE_EDITOR_EVENT = 'dms-open-offline-maintenance-device';
-const ROOT_ID = 'dms-offline-maintenance-device-editor-root';
 
 function deviceId(row = {}) {
   return String(pick(row, ['EvidenciaMantenimientoID', 'deviceId', 'id'], '')).trim();
@@ -38,7 +35,7 @@ function equipmentOptionsFrom(data, device) {
   return options;
 }
 
-function OfflineDeviceEditorSession({ request, onClose }) {
+export default function OfflineDeviceEditorSession({ request, onClose }) {
   const { sessionToken, hasPermission } = useAuth();
   const [device, setDevice] = useState(null);
   const [counts, setCounts] = useState({});
@@ -54,6 +51,7 @@ function OfflineDeviceEditorSession({ request, onClose }) {
 
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
 
     async function loadDevice() {
       setLoading(true);
@@ -63,6 +61,7 @@ function OfflineDeviceEditorSession({ request, onClose }) {
           MODULE_ROUTES.maintenance.get,
           { maintenanceId: request.maintenanceId },
           sessionToken,
+          { signal: controller.signal },
         );
         if (!active) return;
 
@@ -92,7 +91,7 @@ function OfflineDeviceEditorSession({ request, onClose }) {
     }
 
     loadDevice();
-    return () => { active = false; };
+    return () => { active = false; controller.abort(); };
   }, [request, sessionToken]);
 
   const autosaveStatus = useMemo(
@@ -126,7 +125,7 @@ function OfflineDeviceEditorSession({ request, onClose }) {
     }
   }
 
-  return (
+  return createPortal(
     <div
       className="maintenance-evidence-modal maintenance-quick-device-modal maintenance-offline-device-editor-modal"
       role="dialog"
@@ -175,50 +174,7 @@ function OfflineDeviceEditorSession({ request, onClose }) {
         title="Guardando dispositivo"
         message="Los cambios se guardarán en este equipo y se sincronizarán al recuperar conexión."
       />
-    </div>
+    </div>,
+    document.body,
   );
-}
-
-function OfflineDeviceEditorHost() {
-  const [request, setRequest] = useState(null);
-
-  useEffect(() => {
-    const open = (event) => {
-      const maintenanceId = String(event?.detail?.maintenanceId || '').trim();
-      const requestedDeviceId = String(event?.detail?.deviceId || '').trim();
-      if (!maintenanceId || !requestedDeviceId) return;
-      setRequest({
-        maintenanceId,
-        deviceId: requestedDeviceId,
-        deviceSnapshot: event?.detail?.deviceSnapshot || null,
-      });
-    };
-    window.addEventListener(OFFLINE_DEVICE_EDITOR_EVENT, open);
-    return () => window.removeEventListener(OFFLINE_DEVICE_EDITOR_EVENT, open);
-  }, []);
-
-  if (!request) return null;
-  return <OfflineDeviceEditorSession request={request} onClose={() => setRequest(null)} />;
-}
-
-function mountOfflineDeviceEditor() {
-  if (typeof document === 'undefined') return;
-  let host = document.getElementById(ROOT_ID);
-  if (!host) {
-    host = document.createElement('div');
-    host.id = ROOT_ID;
-    document.body.appendChild(host);
-  }
-  if (host.__dmsReactRoot) return;
-  host.__dmsReactRoot = createRoot(host);
-  host.__dmsReactRoot.render(
-    <AuthProvider>
-      <OfflineDeviceEditorHost />
-    </AuthProvider>,
-  );
-}
-
-if (typeof window !== 'undefined') {
-  if (document.body) mountOfflineDeviceEditor();
-  else window.addEventListener('DOMContentLoaded', mountOfflineDeviceEditor, { once: true });
 }

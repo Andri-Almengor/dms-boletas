@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import OfflineDeviceEditorSession from '../../services/maintenanceOfflineDeviceEditor';
 import MorePage from '../../pages/MorePage';
 import MaintenanceDetailPage from '../../pages/maintenance/MaintenanceDetailPage';
 import MaintenanceFormPage from '../../pages/maintenance/MaintenanceFormPage';
@@ -12,6 +13,7 @@ const OFFLINE_OPERATION_COMPONENTS = Object.freeze([
   MaintenanceListPage,
   MaintenanceDetailPage,
   MaintenanceFormPage,
+  OfflineDeviceEditorSession,
 ]);
 
 /**

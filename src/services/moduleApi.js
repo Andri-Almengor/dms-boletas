@@ -1,4 +1,4 @@
-import { apiRequest } from '../api';
+import { apiRequest, canCacheRead } from '../api';
 import { requestFirstAvailable } from './aliasResolver';
 import {
   cacheResponse,
@@ -194,16 +194,6 @@ function routesText(routes) {
   return (Array.isArray(routes) ? routes : [routes]).join(' ').toLowerCase();
 }
 
-function isReadRoute(routes) {
-  const route = String((Array.isArray(routes) ? routes[0] : routes) || '').toLowerCase();
-  return route === 'auth.me'
-    || route === 'config.get'
-    || route === 'app.config.get'
-    || route.endsWith('.list')
-    || route.endsWith('.get')
-    || route.endsWith('.config');
-}
-
 function offlineWriteKind(routes) {
   const text = routesText(routes);
   if (text.includes('boletas.create') || text.includes('tickets.create')) return 'ticketCreate';
@@ -396,7 +386,7 @@ async function cacheTicketDetail(row, payload, result, sessionToken) {
   }
 }
 
-async function patchTicketLists(row) {
+async function patchTicketLists(row, sessionToken) {
   await updateCachedResponses(
     (entry) => ['boletas.list', 'tickets.list'].includes(cacheRoute(entry)),
     (data, entry) => {
@@ -410,6 +400,7 @@ async function patchTicketLists(row) {
       }
       return rebuildCollection(data, items);
     },
+    { sessionToken, resource: 'ticket' },
   );
 }
 
@@ -436,7 +427,7 @@ async function patchTicketCache(kind, payload, result, sessionToken) {
   if (['ticketCreate', 'ticketUpdate', 'ticketAutosave'].includes(kind)) {
     const row = ticketRowFromPayload(payload, result);
     await cacheTicketDetail(row, payload, result, sessionToken);
-    await patchTicketLists(row);
+    await patchTicketLists(row, sessionToken);
     return;
   }
 
@@ -504,7 +495,7 @@ async function cacheMaintenanceDetail(row, payload, result, sessionToken) {
   });
 }
 
-async function patchMaintenanceLists(row, deviceDelta = 0) {
+async function patchMaintenanceLists(row, sessionToken, deviceDelta = 0) {
   await updateCachedResponses(
     (entry) => ['maintenance.list', 'mantenimientos.list'].includes(cacheRoute(entry)),
     (data) => {
@@ -515,6 +506,7 @@ async function patchMaintenanceLists(row, deviceDelta = 0) {
       }
       return rebuildCollection(data, upsertBy(normalizeItems(data), nextRow, ['MantenimientoID', 'maintenanceId', 'id']));
     },
+    { sessionToken, resource: 'maintenance' },
   );
 }
 
@@ -566,7 +558,7 @@ async function patchMaintenanceCache(kind, payload, result, sessionToken) {
   if (['maintenanceCreate', 'maintenanceUpdate'].includes(kind)) {
     const row = maintenanceRowFromPayload(payload, result);
     await cacheMaintenanceDetail(row, payload, result, sessionToken);
-    await patchMaintenanceLists(row);
+    await patchMaintenanceLists(row, sessionToken);
     return;
   }
 
@@ -580,7 +572,7 @@ async function patchMaintenanceCache(kind, payload, result, sessionToken) {
     const device = localMaintenanceDevice(payload, result);
     const existed = devices.some((item) => String(pick(item, ['EvidenciaMantenimientoID', 'id'])) === String(device.EvidenciaMantenimientoID));
     devices = upsertBy(devices, device, ['EvidenciaMantenimientoID', 'id']);
-    if (!existed) await patchMaintenanceLists(row, 1);
+    if (!existed) await patchMaintenanceLists(row, sessionToken, 1);
   }
   if (kind === 'maintenanceImage') {
     const image = localMaintenanceImage(payload, result);
@@ -615,7 +607,7 @@ async function patchMaintenanceCache(kind, payload, result, sessionToken) {
 }
 
 
-async function patchOfflineCatalogCache(kind, payload, result) {
+async function patchOfflineCatalogCache(kind, payload, result, sessionToken) {
   const localId = String(payload?.__offlineLocalId || catalogEntityId(kind, payload) || '');
   const row = catalogLocalRow(kind, payload, result);
   const keys = catalogIdKeys(kind);
@@ -633,6 +625,7 @@ async function patchOfflineCatalogCache(kind, payload, result) {
       }
       return rebuildCollection(data, items);
     },
+    { sessionToken, resource: kind.startsWith('deviceManufacturer') ? 'deviceManufacturerRelation' : kind.replace(/(Create|Update)$/, '') },
   );
 }
 
@@ -647,7 +640,7 @@ async function registerOfflineCatalogMapping(kind, originalPayload, result) {
 }
 
 async function applyOperationToCache(kind, payload, result, sessionToken) {
-  if (isOfflineCatalogKind(kind)) return patchOfflineCatalogCache(kind, payload, result);
+  if (isOfflineCatalogKind(kind)) return patchOfflineCatalogCache(kind, payload, result, sessionToken);
   if (kind.startsWith('ticket')) return patchTicketCache(kind, payload, result, sessionToken);
   if (kind.startsWith('maintenance')) return patchMaintenanceCache(kind, payload, result, sessionToken);
   return undefined;
@@ -797,7 +790,7 @@ export async function requestAvailable(routes, payload = {}, sessionToken = '', 
   const candidates = Array.isArray(routes) ? routes : [routes];
   const signal = options?.signal;
   throwIfAborted(signal);
-  const read = isReadRoute(candidates);
+  const read = candidates.every(route => canCacheRead(route, payload, sessionToken, options));
   const writeKind = offlineWriteKind(candidates);
   const preparedPayload = writeKind ? prepareWritePayload(writeKind, payload) : payload;
   const cacheKey = read ? responseCacheKey(candidates, preparedPayload, sessionToken) : '';
@@ -825,6 +818,7 @@ export async function requestAvailable(routes, payload = {}, sessionToken = '', 
       (route) => apiRequest(route, preparedPayload, sessionToken, options),
       { signal },
     );
+    if (read) throwIfAborted(signal);
     if (read) await cacheResponse(cacheKey, result).catch(() => {});
     const localId = writeKind
       ? await registerOfflineCatalogMapping(writeKind, preparedPayload, result)

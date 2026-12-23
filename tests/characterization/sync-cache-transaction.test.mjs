@@ -78,3 +78,35 @@ test('no-change revisit does not rewrite responses or emit React updates', async
   assert.equal(emits, 0);
   assert.deepEqual(await core.getOfflineMeta('incremental-sync:ticket:1:ztntfp'), before);
 });
+
+test('sync no sustituye una denegación de snapshot por una lectura genérica', async () => {
+  for (const detail of [false, true]) {
+    const core = await loadSyncFixture();
+    const calls = [];
+    const manager = await loadSyncManager(core, async route => {
+      calls.push(route);
+      if (route === 'sync.delta') return { enabled: true, cacheScope: 'u:1', generation: 'g', cursor: 3 };
+      throw Object.assign(new Error('denied'), { status: 403 });
+    });
+    const route = detail ? 'boletas.get' : 'boletas.list';
+    const request = detail ? manager.requestSynchronizedDetail : manager.requestSynchronizedCollection;
+    await assert.rejects(request([route], {}, 'fixture', { resource: 'ticket', userId: 'U1', entityId: 'B1' }), { status: 403 });
+    assert.deepEqual(calls, ['sync.delta', route]);
+  }
+});
+
+test('parches locales recorren únicamente las claves de la sesión y el scope autorizados', async () => {
+  const core = await loadSyncFixture();
+  const keys = ['legacy', 'u:1', 'u:10', 'u:1-new', 'other'].map(scope => scope + '|boletas.list|{}');
+  for (const key of keys) await core.cacheResponse(key, { count: 0 });
+  const visited = [];
+  const count = await core.updateCachedResponses(entry => {
+    visited.push(entry.key);
+    return true;
+  }, () => ({ count: 1 }), new Set(['legacy', 'u:1']));
+  assert.equal(count, 2);
+  assert.deepEqual(visited.sort(), keys.slice(0, 2));
+  for (const [i, key] of keys.entries()) {
+    assert.equal((await core.readCachedResponse(key)).count, i < 2 ? 1 : 0);
+  }
+});

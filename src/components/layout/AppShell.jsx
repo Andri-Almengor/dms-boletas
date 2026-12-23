@@ -1,12 +1,40 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../AuthContext';
+import { OFFLINE_DEVICE_EDITOR_EVENT } from '../../services/maintenanceDeviceCreatedFeedback';
 import useOfflineMode from '../../hooks/useOfflineMode';
 import Icon from '../common/Icon';
 import Loading from '../common/Loading';
 import useOverlaySurface from '../../hooks/useOverlaySurface';
 
 const OfflineSyncManager = lazy(() => import('../offline/OfflineSyncRuntime'));
+
+const OfflineDeviceEditorSession = lazy(() => import('../../services/maintenanceOfflineDeviceEditor'));
+
+function OfflineDeviceEditorHost() {
+  const [request, setRequest] = useState(null);
+
+  useEffect(() => {
+    const open = (event) => {
+      const maintenanceId = String(event?.detail?.maintenanceId || '').trim();
+      const requestedDeviceId = String(event?.detail?.deviceId || '').trim();
+      if (!maintenanceId || !requestedDeviceId) return;
+      setRequest({
+        maintenanceId,
+        deviceId: requestedDeviceId,
+        deviceSnapshot: event?.detail?.deviceSnapshot || null,
+      });
+    };
+    window.addEventListener(OFFLINE_DEVICE_EDITOR_EVENT, open);
+    return () => window.removeEventListener(OFFLINE_DEVICE_EDITOR_EVENT, open);
+  }, []);
+
+  if (!request) return null;
+  return <Suspense fallback={<Loading label="Abriendo dispositivo offline..." />}>
+    <OfflineDeviceEditorSession key={JSON.stringify([request.maintenanceId, request.deviceId])}
+      request={request} onClose={() => setRequest(null)} />
+  </Suspense>;
+}
 
 function initials(name = '') {
   const parts = String(name).trim().split(/\s+/).filter(Boolean);
@@ -65,6 +93,7 @@ export default function AppShell() {
       <div className="assistant-route-bar__identity"><span className="assistant-route-bar__bot"><Icon name="smart_toy" filled /></span><div><strong>DMS Assistant</strong><span><i />En línea</span></div></div>
       <NavLink className="assistant-route-bar__close" to={assistantReturnUrl} aria-label="Cerrar Asistente DMS" title="Cerrar"><Icon name="close" /></NavLink>
     </header>}
+    <OfflineDeviceEditorHost key={user?.UsuarioID} />
     {offlineEnabled && <Suspense fallback={null}><OfflineSyncManager /></Suspense>}
     <button type="button" className={`drawer-backdrop${drawerOpen ? ' is-open' : ''}`} onClick={() => setDrawerOpen(false)} aria-label="Cerrar menú" tabIndex={drawerOpen ? 0 : -1} />
     <aside id="dms-main-drawer" className={`side-drawer${drawerOpen ? ' is-open' : ''}`} role="dialog" aria-modal={drawerOpen ? 'true' : undefined} aria-label="Menú principal" aria-hidden={!drawerOpen}>
